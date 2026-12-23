@@ -8,6 +8,13 @@ version and the date. The tests fail while the version in `package.json` has
 no entry here, and the Release workflow publishes the entry as the GitHub
 release notes.
 
+## Unreleased
+
+- The pipeline examples set up Node.js 26. Node.js 22 reaches end of life in
+  April 2027, so pipelines copied from the examples got a `node-version`
+  warning every week. Change `node-version` (GitHub) or `versionSpec`
+  (Azure DevOps) in your copy too.
+
 ## 0.5.0 - 2026-11-25
 
 - The `cf-node-version` check handles a Node.js line that the Cloud Foundry

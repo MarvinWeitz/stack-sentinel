@@ -29,7 +29,7 @@ pool:
 steps:
   - task: NodeTool@0
     inputs:
-      versionSpec: "22.x"
+      versionSpec: "26.x"
   - script: |
       # Defaults, used unless the pipeline has a variable of the same name.
       # "@latest" follows the latest release, so the tool stays current without anyone
