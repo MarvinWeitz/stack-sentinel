@@ -15,9 +15,9 @@ export async function applyFixes(report, root, { fixOn, only, runNpm, before }) 
     let { files, applied, skipped } = await applyGroup(group, read);
     const notes = skipped.map((s) => `${s.change.file}: ${s.reason}`);
     if (group.lockfile && applied.length) {
-      const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before });
+      const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before, ignored: ignoredPackages(report) });
       files = refreshed.files;
-      notes.push(...refreshed.skipped.map((s) => `${s.file}: ${s.reason}`),
+      notes.push(...refreshed.skipped.map((s) => `${s.file}: ${s.reason}`), ...refreshed.alsoMoved.map((m) => `${m.file}: ${alsoMovedText(m)}`),
         ...refreshed.unfixed.filter((c) => c.finding.fix.kind === 'npm-audit').map((c) => `${c.file}: npm did not move ${c.finding.fix.name} to ${c.finding.fix.to}${heldBack(before)}`));
       const moved = applied.filter((c) => !refreshed.unfixed.includes(c));
       if (moved.length) group = { ...group, title: describe(group.id, moved).title };
@@ -60,6 +60,11 @@ export function detectProvider(env, { token, timeoutSeconds, workItemType }) {
   throw new Error('Fix pull requests and the dashboard work on GitHub Actions and Azure DevOps only. Use --fix apply (SENTINEL_FIX_MODE=apply) to change the files instead.');
 }
 
+/** The npm packages whose vulnerabilities an ignore rule covers: they are not moved on purpose. */
+const ignoredPackages = (report) => [...new Set((report.ignored ?? []).filter((f) => f.check === 'npm-audit')
+  .map((f) => f.details?.package ?? f.fix?.name).filter(Boolean))];
+const alsoMovedText = (m) => `npm also moved ${m.name} (${m.from} → ${m.to}), which an ignore rule covers, because a package this changes needs it`;
+
 /** Why npm may not have moved a package, when releases after `before` were left out. */
 const heldBack = (before) => (before ? ` (only releases published before ${before.toISOString().slice(0, 10)} were used: minReleaseAgeDays)` : '');
 
@@ -88,8 +93,12 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
   let written;
   const notes = [];
   if (group.lockfile && applied.length) {
-    const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before });
+    const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before, ignored: ignoredPackages(report) });
     files = refreshed.files;
+    for (const m of refreshed.alsoMoved) {
+      log(`${m.file}: ${alsoMovedText(m)}`);
+      notes.push(`In \`${m.file}\`, ${alsoMovedText(m)}.`);
+    }
     for (const s of refreshed.skipped) {
       log(`not changed: ${s.file}: ${s.reason}`);
       notes.push(`Not changed: \`${s.file}\`, because ${s.reason}.`);

@@ -588,15 +588,13 @@ test('lockfiles: npm runs in a folder with package.json, package-lock.json and .
   const read = async (f) => disk[f] ?? null;
   const seen = [];
   const npmTo = (version) => async (args, cwd) => {
-    seen.push([args[0], (await readFile(join(cwd, '.npmrc'), 'utf8')).trim(), JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')).dependencies]);
-    if (args[0] === 'audit') {
-      await writeFile(join(cwd, 'package-lock.json'), lockWith(version));
-      throw new Error('exit 1'); // npm audit fix fails while something is left unfixed
-    }
+    seen.push([args.slice(0, 2).join(' '), (await readFile(join(cwd, '.npmrc'), 'utf8')).trim(), JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')).dependencies]);
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lockWith(version));
   };
   const done = await refreshLockfiles(group, edited(), read, { run: npmTo('2.0.5') });
   assert.deepEqual([done.skipped, done.unfixed], [[], []]);
-  assert.deepEqual(seen, [['install', 'registry=https://npm.example/', { a: '2.0.5' }], ['audit', 'registry=https://npm.example/', { a: '2.0.5' }]]);
+  // only the vulnerable package is moved, so packages an ignore rule covers stay where they are
+  assert.deepEqual(seen, [['install --package-lock-only', 'registry=https://npm.example/', { a: '2.0.5' }], ['update a', 'registry=https://npm.example/', { a: '2.0.5' }]]);
   assert.equal(done.files.get('app/package-lock.json'), lockWith('2.0.5'));
   assert.equal(done.files.get('app/package.json'), '{"dependencies":{"a":"2.0.5"}}');
 
@@ -613,12 +611,27 @@ test('lockfiles: npm runs in a folder with package.json, package-lock.json and .
   // the advisory's first fixed version was never published: the range moves to the next release
   const view = async (args, cwd) => {
     if (args[0] === 'view') return args[1] === 'a@>=2.0.5' ? '["2.1.0","2.2.0"]\n' : 'null';
-    if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lockWith('2.1.0'));
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lockWith('2.1.0'));
   };
   const raised = { ...raise, finding: { ...raise.finding } };
   const next = await refreshLockfiles({ ...group, changes: [{ ...audit }, raised] }, edited(), read, { run: view });
   assert.equal(next.files.get('app/package.json'), '{"dependencies":{"a":"2.1.0"}}');
   assert.equal(raised.finding.fix.to, '2.1.0');
+  // a release its authors deprecated is passed over (lodash 4.18.0, "Bad release")
+  const deprecated = async (args, cwd) => {
+    if (args[0] === 'view' && args[2] === 'deprecated') return args[1] === 'a@2.1.0' ? '"Bad release. Please use a@2.2.0 instead."\n' : '\n';
+    return view(args, cwd);
+  };
+  const skipped = { ...raise, finding: { ...raise.finding } };
+  const good = await refreshLockfiles({ ...group, changes: [{ ...audit }, skipped] }, edited(), read, { run: deprecated });
+  assert.equal(good.files.get('app/package.json'), '{"dependencies":{"a":"2.2.0"}}');
+  // a package an ignore rule covers is said when npm had to move it anyway
+  const pulled = async (args, cwd) => {
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), JSON.stringify({ packages: { '': {}, 'node_modules/a': { version: '2.0.5' }, 'node_modules/b': { version: '1.1.0' } } }));
+  };
+  const withB = { ...disk, 'app/package-lock.json': JSON.stringify({ packages: { '': {}, 'node_modules/a': { version: '2.0.0' }, 'node_modules/b': { version: '1.0.0' } } }) };
+  const moved = await refreshLockfiles(group, edited(), async (f) => withB[f] ?? null, { run: pulled, ignored: ['b', 'c'] });
+  assert.deepEqual(moved.alsoMoved, [{ file: 'app/package-lock.json', name: 'b', from: '1.0.0', to: '1.1.0' }]);
   // without a lockfile, a CAP upgrade still changes package.json
   const cap = await refreshLockfiles({ lockfile: 'install', changes: [{ file: 'x/package.json', finding: { fix: { kind: 'cap-upgrade' } } }] },
     new Map([['x/package.json', '{}']]), async () => null, { run: failing });
@@ -641,7 +654,7 @@ test('npm audit: one pull request with the raised range and the lockfile npm wro
   await mkdir(join(root, '.git'));
   const provider = fakeProvider({ 'package.json': '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}\n', 'package-lock.json': lock('4.17.20', '1.2.5') });
   // npm moves lodash once its range allows it, but leaves minimist
-  const runNpm = async (args, cwd) => { if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lock('4.17.21', '1.2.5')); };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('4.17.21', '1.2.5')); };
   const report = { project: 'p', toolVersion: '1', findings, checks: { run: ['npm-audit'] } };
   const [result] = await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm });
   await rm(root, { recursive: true });
@@ -668,7 +681,7 @@ test('npm audit: the title names the version npm moved to, not the advisory\'s l
   await mkdir(join(root, '.git'));
   const provider = fakeProvider({ 'package.json': '{\n  "dependencies": {\n    "lodash": "^4.17.20"\n  }\n}\n', 'package-lock.json': lock('4.17.20') });
   // 4.17.24 was never published; npm takes the next release
-  const runNpm = async (args, cwd) => { if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lock('4.18.0')); };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('4.18.0')); };
   const report = { project: 'p', toolVersion: '1', findings: [finding], checks: { run: ['npm-audit'] } };
   const [result] = await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm });
   await rm(root, { recursive: true });

@@ -10,6 +10,14 @@ release notes.
 
 ## Unreleased
 
+- The `npm-audit` fix no longer moves a pinned package to a release its
+  authors deprecated. It took lodash 4.18.0, marked "Bad release"; now it
+  takes 4.18.1.
+- The `npm-audit` fix moves only the packages its pull request lists, with
+  `npm update <packages>` instead of `npm audit fix`. Before, it also moved
+  vulnerable packages that an ignore rule covers, without saying so. If npm
+  has to move one anyway, because a listed package needs it, the pull
+  request says so.
 - Fix pull requests on GitHub read a `package-lock.json` over 1 MB. GitHub
   sends such files without content, so the lockfile was left as it was
   while the raised range in `package.json` went into the pull request, and

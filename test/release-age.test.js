@@ -49,8 +49,8 @@ test('minReleaseAgeDays: npm only picks releases published before the cutoff', a
   const seen = [];
   const run = async (args, cwd) => {
     seen.push(args);
-    if (args[0] === 'view') return '["1.0.5"]';
-    if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), await readFile(join(cwd, 'package-lock.json'), 'utf8'));
+    if (args[0] === 'view') return args[2] === 'deprecated' ? '' : '["1.0.5"]';
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), await readFile(join(cwd, 'package-lock.json'), 'utf8'));
     return '';
   };
   const audit = { file: 'package-lock.json', finding: { fix: { kind: 'npm-audit', name: 'a', to: '1.0.5' } } };
@@ -59,7 +59,8 @@ test('minReleaseAgeDays: npm only picks releases published before the cutoff', a
   await refreshLockfiles({ lockfile: 'audit', changes: [audit, raise] }, new Map([['package.json', '{"dependencies":{"a":"1.0.0"}}']]), async (f) => disk[f] ?? null, { run, before });
   assert.deepEqual(seen.map((a) => [a[0], a.at(-1)]), [
     ['view', '--before=2026-10-04T00:00:00.000Z'],
+    ['view', '--json'], // whether 1.0.5 is deprecated: as it is now, not as it was then
     ['install', '--before=2026-10-04T00:00:00.000Z'],
-    ['audit', '--before=2026-10-04T00:00:00.000Z'],
+    ['update', '--before=2026-10-04T00:00:00.000Z'],
   ]);
 });

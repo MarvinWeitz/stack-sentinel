@@ -141,8 +141,8 @@ export function pullRequestBody(group, applied, report, notes = [], releaseNotes
     'npm-overrides': ['', 'Run `npm install` afterwards to check that the lockfile still agrees.'],
     cap: ['', 'A new major version can need changes to the code: read the [release notes](https://cap.cloud.sap/docs/releases/) '
       + 'and run the tests before merging. This is why it opens as a draft.'],
-    'npm-audit': ['', 'The lockfile was written by `npm audit fix --package-lock-only --ignore-scripts`, which can move other packages '
-      + 'within their ranges too. Run the tests before merging.'],
+    'npm-audit': ['', 'The lockfile was written by `npm update <packages> --package-lock-only --ignore-scripts`, which moves only these packages '
+      + 'and what they need within the ranges that ask for them. Run the tests before merging.'],
   }[group.id] ?? [];
   return [
     `stack-sentinel found ${applied.length === 1 ? 'a version' : 'versions'} to change in ${report.project}.`,
