@@ -3,6 +3,9 @@
  * API, so no git client and no checkout of the branch is needed.
  * https://docs.github.com/en/rest/git
  */
+/** The line that marks the commits this tool makes, so it can tell them from other people's. */
+export const TRAILER = 'Made-by: stack-sentinel';
+
 export function githubProvider({ apiUrl = 'https://api.github.com', repository, token, timeoutSeconds = 30, fetchImpl = fetch }) {
   const [owner, repo] = repository.split('/');
   const api = apiUrl.replace(/\/+$/, '');
@@ -46,6 +49,20 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
   const headOf = async (branch) => (await call('GET', `/git/ref/heads/${refPath(branch)}`, undefined, { allow404: true }))?.object.sha ?? null;
   const state = (pr) => (pr.state === 'open' ? 'open' : pr.merged_at ? 'merged' : 'closed');
 
+  /**
+   * Does the branch at `head` hold commits that are not on `base` and that this tool did not
+   * make? Its own commits carry TRAILER; a branch made before the trailer existed holds a
+   * single commit. Merge commits, such as GitHub's "Update branch", only bring in the base.
+   */
+  async function othersCommits(base, head) {
+    const diff = await call('GET', `/compare/${base}...${head}`);
+    const commits = diff.commits ?? [];
+    if ((diff.ahead_by ?? commits.length) > commits.length) return true;
+    const own = commits.filter((c) => (c.parents?.length ?? 1) < 2);
+    if (own.length === 1 && commits.every((c) => !c.commit.message.includes(TRAILER))) return false;
+    return own.some((c) => !c.commit.message.includes(TRAILER));
+  }
+
   return {
     platform: 'github',
 
@@ -70,8 +87,10 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
     /**
      * Makes `branch` one commit on top of `baseBranch` with `files` changed, replacing what it
      * held before. Returns 'created', 'updated', or 'unchanged' when it already held exactly that.
+     * The branch of an open pull request that holds someone else's commits is left as it is
+     * ('kept'), as rebuilding it would throw their work away.
      */
-    async writeBranch(branch, baseBranch, files, message) {
+    async writeBranch(branch, baseBranch, files, message, { open = false } = {}) {
       const baseSha = await headOf(baseBranch);
       const baseCommit = await call('GET', `/git/commits/${baseSha}`);
       const tree = await call('POST', '/git/trees', {
@@ -82,8 +101,9 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       if (current) {
         const commit = await call('GET', `/git/commits/${current}`);
         if (commit.tree.sha === tree.sha) return 'unchanged';
+        if (open && await othersCommits(baseSha, current)) return 'kept';
       }
-      const commit = await call('POST', '/git/commits', { message, tree: tree.sha, parents: [baseSha] });
+      const commit = await call('POST', '/git/commits', { message: `${message}\n\n${TRAILER}`, tree: tree.sha, parents: [baseSha] });
       if (current) await call('PATCH', `/git/refs/heads/${refPath(branch)}`, { sha: commit.sha, force: true });
       else await call('POST', '/git/refs', { ref: `refs/heads/${branch}`, sha: commit.sha });
       return current ? 'updated' : 'created';
@@ -139,10 +159,12 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       await call('PATCH', `/issues/${issue.id}`, { title, body });
     },
 
+    /** Closes it and deletes its branch, unless the branch holds someone else's commits. */
     async closePullRequest(pr, comment) {
       await call('POST', `/issues/${pr.id}/comments`, { body: comment });
       await call('PATCH', `/pulls/${pr.id}`, { state: 'closed' });
-      await call('DELETE', `/git/refs/heads/${refPath(pr.branch)}`, undefined, { allow404: true });
+      const [base, head] = [await headOf((await repoInfo()).default_branch), await headOf(pr.branch)];
+      if (head && !(await othersCommits(base, head))) await call('DELETE', `/git/refs/heads/${refPath(pr.branch)}`, undefined, { allow404: true });
     },
   };
 }

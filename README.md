@@ -357,6 +357,11 @@ Cloud Foundry, which would be a guess.
   they are gone.
 - **Closing a pull request without merging** skips those versions: the next
   run opens a new one only when there is a newer version to move to.
+- **Commits you add are kept.** Once a fix branch has a commit from someone
+  else, for example code changes for a new CAP major, stack-sentinel stops
+  updating that pull request and says so in it. Merge or close it as it is,
+  or remove those commits to let stack-sentinel take it over again. Merging
+  the default branch into it ("Update branch") does not count.
 - **The edits are made to the default branch** as it is at the time of the
   run. A change whose file no longer holds the version the scan saw is left
   out.
@@ -418,7 +423,7 @@ Cloud Foundry, which would be a guess.
 | Allow it once | Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" | Project settings → Repositories → the repository → Security → the project's build service: "Contribute" and "Contribute to pull requests" |
 | Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example |
 | The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access | Run as usual |
-| An open pull request after the default branch moved | Rebuilt on top of the default branch | Gets a commit on top, because pipelines may not force-push |
+| An open pull request after the default branch moved | Rebuilt on top of the default branch, unless someone else added commits to it | Gets a commit on top, because pipelines may not force-push |
 
 The examples already carry the permissions and the token mapping, so turning
 it on needs no change to the pipeline file.

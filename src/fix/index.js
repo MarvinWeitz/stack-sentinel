@@ -67,6 +67,18 @@ const STALE = 'stack-sentinel no longer finds anything to change here, so this p
 const WORKFLOWS = 'GitHub lets only a token with the "Workflows" permission change files in .github/workflows, and GITHUB_TOKEN cannot have it. '
   + 'To have them changed too, set SENTINEL_FIX_TOKEN to a token with "Contents", "Pull requests" and "Workflows" write access.';
 
+const KEPT_REASON = 'its branch has commits from someone else, so it is left as it is';
+const KEPT = '**stack-sentinel no longer updates this pull request**, because its branch has commits from someone else. '
+  + 'Merge or close it as it is. To have stack-sentinel take it over again, remove those commits from the branch.';
+
+/** `body` with `note` added before its hidden marker lines. */
+function withNote(body, note) {
+  const lines = body.split('\n');
+  const at = lines.lastIndexOf('---') >= 0 ? lines.lastIndexOf('---') : lines.findIndex((l) => l.startsWith('<!-- stack-sentinel-'));
+  if (at < 0) return `${body}\n\n${note}`;
+  return [...lines.slice(0, at), note, '', ...lines.slice(at)].join('\n');
+}
+
 /** Commits one group's changes to its branch and opens or updates its pull request. */
 async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, report, log, autoMerge = 'off', runNpm, before, fetchJson, registry }) {
   // the edits are made to the default branch as it is now, not to the files the scan saw
@@ -105,6 +117,11 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     notes.push(`Not changed: ${left.map((f) => `\`${f}\``).join(', ')}. ${WORKFLOWS}`);
     written = await provider.writeBranch(branch, baseBranch, files, group.title, { open: Boolean(open) });
   }
+  if (written === 'kept') {
+    log(`not changed: ${branch}: ${KEPT_REASON}`);
+    if (!open.body.includes(KEPT)) await provider.updatePullRequest(open, { title: open.title, body: withNote(open.body, KEPT) });
+    return { action: 'kept', title: open.title, more: { reason: KEPT_REASON } };
+  }
   const merge = autoMerge === 'all' || (autoMerge === 'patch' && onlyPatches(applied));
   // Azure DevOps allows 4000 characters in a description: links only there
   const changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
@@ -137,7 +154,8 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
  * Opens one pull request per group of fixes, or updates the one an earlier run opened.
  * Nothing is stored between runs: the branch of a group never changes, and the pull
  * requests on those branches are the memory. Returns what happened to each group:
- * [{ group, title, action: 'created' | 'updated' | 'unchanged' | 'closed' | 'skipped', url?, reason? }].
+ * [{ group, title, action: 'created' | 'updated' | 'unchanged' | 'kept' | 'closed' | 'skipped', url?, reason? }].
+ * 'kept' is an open pull request whose branch has someone else's commits: it is left alone.
  */
 export async function openPullRequests(report, root, {
   provider, fixOn, only, branchPrefix, maxPullRequests, autoMerge = 'off', log = () => {}, runNpm, before, fetchJson, registry,

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scan } from '../src/cli.js';
 import { applyFix } from '../src/fix/edits.js';
-import { githubProvider } from '../src/fix/github.js';
+import { TRAILER, githubProvider } from '../src/fix/github.js';
 import { azureProvider } from '../src/fix/azure.js';
 import { applyFixes, detectProvider, openPullRequests } from '../src/fix/index.js';
 import { refreshLockfiles } from '../src/fix/npm.js';
@@ -246,9 +246,61 @@ test('GitHub: commits through the Git data API and force-moves the branch onto t
   ]);
   const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
   assert.equal(await gh.writeBranch('stack-sentinel/ui5', 'main', new Map([['ui5.yaml', 'x']]), 'Update UI5'), 'updated');
-  assert.deepEqual(seen.find(([m, u]) => m === 'POST' && u.endsWith('/git/commits'))[2], { message: 'Update UI5', tree: 'newtree', parents: ['base'] });
+  assert.deepEqual(seen.find(([m, u]) => m === 'POST' && u.endsWith('/git/commits'))[2], { message: `Update UI5\n\n${TRAILER}`, tree: 'newtree', parents: ['base'] });
   assert.deepEqual(seen.at(-1)[2], { sha: 'new', force: true });
   assert.equal(seen[0][3].authorization, 'Bearer t');
+});
+
+test('GitHub: the branch of an open pull request with someone else\'s commits is left as it is', async () => {
+  const commit = (message, parents = ['p']) => ({ commit: { message }, parents });
+  const branchWith = (commits, aheadBy = commits.length) => fakeFetch([
+    ['GET', /\/git\/ref\/heads\/main$/, { object: { sha: 'base' } }],
+    ['GET', /\/git\/commits\/base$/, { tree: { sha: 'basetree' } }],
+    ['POST', /\/git\/trees$/, { sha: 'newtree' }],
+    ['GET', /\/git\/ref\/heads\/stack-sentinel\/cap$/, { object: { sha: 'old' } }],
+    ['GET', /\/git\/commits\/old$/, { tree: { sha: 'oldtree' } }],
+    ['GET', /\/compare\/base\.\.\.old$/, { ahead_by: aheadBy, commits }],
+    ['POST', /\/git\/commits$/, { sha: 'new' }],
+    ['PATCH', /\/git\/refs\/heads\/stack-sentinel\/cap$/, {}],
+    ['POST', /\/issues\/4\/comments$/, {}],
+    ['PATCH', /\/pulls\/4$/, {}],
+    ['GET', /\/repos\/o\/r$/, { default_branch: 'main' }],
+    ['DELETE', /\/git\/refs\/heads\/stack-sentinel\/cap$/, {}, 204],
+  ]);
+  const write = async (commits, aheadBy) => {
+    const { impl, seen } = branchWith(commits, aheadBy);
+    const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
+    return [await gh.writeBranch('stack-sentinel/cap', 'main', new Map([['package.json', 'x']]), 'Upgrade CAP', { open: true }), seen, gh];
+  };
+  const ours = commit(`Upgrade CAP\n\n${TRAILER}`);
+  assert.equal((await write([ours]))[0], 'updated');
+  assert.equal((await write([commit('Upgrade CAP')]))[0], 'updated'); // made before the trailer existed
+  assert.equal((await write([ours, commit("Merge branch 'main' into stack-sentinel/cap", ['a', 'b'])]))[0], 'updated'); // "Update branch"
+  const [kept, seen, gh] = await write([ours, commit('Adapt the handlers to CAP 9')]);
+  assert.equal(kept, 'kept');
+  assert.ok(!seen.some(([m]) => m === 'PATCH')); // nothing was pushed
+  assert.equal((await write([commit('Upgrade CAP'), commit('Fix the build')]))[0], 'kept');
+  assert.equal((await write([ours], 300))[0], 'kept'); // more commits than GitHub lists
+  // a closed one keeps its branch too
+  await gh.closePullRequest({ id: 4, branch: 'stack-sentinel/cap' }, 'gone');
+  assert.ok(!seen.some(([m]) => m === 'DELETE'));
+});
+
+test('a pull request whose branch has someone else\'s commits is not changed, and says so once', async () => {
+  const report = await ui5Report('app');
+  const provider = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(provider));
+  provider.writeBranch = async () => 'kept';
+  const logs = [];
+  const [kept] = await openPullRequests({ ...report, links: { run: 'https://run/2' } }, fixture('app'), { ...opts(provider), log: (l) => logs.push(l) });
+  assert.deepEqual([kept.action, kept.url], ['kept', 'https://pr/1']);
+  assert.match(logs.join('\n'), /stack-sentinel\/ui5: its branch has commits from someone else/);
+  const { body } = provider.prs[0];
+  assert.match(body, /stack-sentinel no longer updates this pull request\*\*, because its branch has commits from someone else[^]*\n---\n/);
+  assert.doesNotMatch(body, /run\/2/); // the description is otherwise left as it was
+  assert.equal(readMarker(body), 'ui5 1.148.12');
+  await openPullRequests(report, fixture('app'), opts(provider));
+  assert.equal(provider.prs[0].body, body);
 });
 
 test('GitHub: finds this repository\'s pull requests by branch, and explains a refused pull request', async () => {

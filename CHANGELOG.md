@@ -10,6 +10,10 @@ release notes.
 
 ## Unreleased
 
+- A fix pull request on GitHub keeps the commits people add to it. Before,
+  the next run rebuilt the branch and threw them away. Now the pull request
+  is left as it is and says why; it is not closed or its branch deleted
+  either. Merging the default branch into it does not count.
 - Scanning a folder that does not exist, or a file instead of a folder, stops
   with exit code 2 and says why. Before, a wrong `SENTINEL_PATH` scanned
   nothing and reported OK.
