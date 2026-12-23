@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- Scanning a folder that does not exist, or a file instead of a folder, stops
+  with exit code 2 and says why. Before, a wrong `SENTINEL_PATH` scanned
+  nothing and reported OK.
 - The pipeline examples set up Node.js 26. Node.js 22 reaches end of life in
   April 2027, so pipelines copied from the examples got a `node-version`
   warning every week. Change `node-version` (GitHub) or `versionSpec`

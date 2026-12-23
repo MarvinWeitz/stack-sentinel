@@ -40,7 +40,8 @@ and run `stack-sentinel` instead.
 
 Run `stack-sentinel --help` for the flags and see [Settings](#settings) for
 everything that can be changed. Exit code is `1` when a finding
-reaches `--fail-on` (default `error`), `2` when the tool itself fails.
+reaches `--fail-on` (default `error`), `2` when the tool itself fails or
+the folder to scan does not exist.
 
 To run it every week in a project's pipeline, copy one of the
 [examples](#scheduling) and set the webhook address as a secret. Nothing in
