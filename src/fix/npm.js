@@ -129,7 +129,12 @@ export async function refreshLockfiles(group, files, read, { run = npm, timeoutS
     try {
       folders = ['.', ...workspacesOf(lock)];
     } catch {
+      // a raised range without the lockfile to match would make "npm ci" fail
       skipped.push({ file: lockPath, reason: 'it could not be read as JSON' });
+      if (group.lockfile === 'audit') {
+        for (const c of here) if (files.has(c.file)) out.delete(c.file);
+        unfixed.push(...here);
+      }
       continue;
     }
     // every package.json the lockfile covers, as the group changed it

@@ -10,6 +10,11 @@ release notes.
 
 ## Unreleased
 
+- Fix pull requests on GitHub read a `package-lock.json` over 1 MB. GitHub
+  sends such files without content, so the lockfile was left as it was
+  while the raised range in `package.json` went into the pull request, and
+  `npm ci` failed on it. A lockfile that cannot be read now also leaves
+  that range out.
 - A fix pull request on GitHub keeps the commits people add to it. Before,
   the next run rebuilt the branch and threw them away. Now the pull request
   is left as it is and says why; it is not closed or its branch deleted

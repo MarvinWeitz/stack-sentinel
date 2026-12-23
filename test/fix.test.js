@@ -251,6 +251,29 @@ test('GitHub: commits through the Git data API and force-moves the branch onto t
   assert.equal(seen[0][3].authorization, 'Bearer t');
 });
 
+test('GitHub: a file over 1 MB, which the contents API sends without content, is read as a blob', async () => {
+  const big = `${JSON.stringify({ lockfileVersion: 3, packages: { '': {} }, pad: 'x'.repeat(1100000) })}\n`;
+  const { impl } = fakeFetch([
+    ['GET', /\/contents\/package-lock\.json\?ref=main$/, { type: 'file', size: big.length, encoding: 'none', content: '', sha: 'blob1' }],
+    ['GET', /\/contents\/ui5\.yaml\?ref=main$/, { type: 'file', size: 3, encoding: 'base64', content: Buffer.from('a: 1').toString('base64'), sha: 'blob2' }],
+    ['GET', /\/git\/blobs\/blob1$/, { encoding: 'base64', content: Buffer.from(big).toString('base64') }],
+  ]);
+  const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
+  assert.equal(await gh.readFile('main', 'package-lock.json'), big);
+  assert.equal(await gh.readFile('main', 'ui5.yaml'), 'a: 1');
+});
+
+test('npm audit: a lockfile that cannot be read leaves the raised range out too, so "npm ci" still works', async () => {
+  const audit = { file: 'package-lock.json', finding: { fix: { kind: 'npm-audit', name: 'a', to: '2.0.5' } } };
+  const raise = { file: 'package.json', finding: { fix: { kind: 'npm-dependency', name: 'a', from: '2.0.0', to: '2.0.5' } } };
+  const read = async (f) => ({ 'package-lock.json': '' }[f] ?? null);
+  const run = async () => { throw new Error('npm must not run'); };
+  const done = await refreshLockfiles({ lockfile: 'audit', changes: [audit, raise] }, new Map([['package.json', '{"dependencies":{"a":"2.0.5"}}']]), read, { run });
+  assert.equal(done.files.size, 0);
+  assert.deepEqual(done.skipped, [{ file: 'package-lock.json', reason: 'it could not be read as JSON' }]);
+  assert.deepEqual(done.unfixed, [audit, raise]);
+});
+
 test('GitHub: the branch of an open pull request with someone else\'s commits is left as it is', async () => {
   const commit = (message, parents = ['p']) => ({ commit: { message }, parents });
   const branchWith = (commits, aheadBy = commits.length) => fakeFetch([

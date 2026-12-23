@@ -70,10 +70,12 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       return (await repoInfo()).default_branch;
     },
 
+    /** A file's text, or null. Files over 1 MB come without content, so they are read as blobs (up to 100 MB). */
     async readFile(branch, path) {
       const file = await call('GET', `/contents/${refPath(path)}?ref=${encodeURIComponent(branch)}`, undefined, { allow404: true });
       if (!file || Array.isArray(file) || file.type !== 'file') return null;
-      return Buffer.from(file.content, 'base64').toString('utf8');
+      const content = file.encoding === 'none' || (!file.content && file.size > 0) ? (await call('GET', `/git/blobs/${file.sha}`)).content : file.content;
+      return Buffer.from(content, 'base64').toString('utf8');
     },
 
     /** Pull requests, open and closed, whose branch starts with `prefix`. */
