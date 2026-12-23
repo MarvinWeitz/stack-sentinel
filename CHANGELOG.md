@@ -8,6 +8,37 @@ version and the date. The tests fail while the version in `package.json` has
 no entry here, and the Release workflow publishes the entry as the GitHub
 release notes.
 
+## Unreleased
+
+- A key in the project's config file that is not a setting, such as
+  `"failon"` or `"skipCheck"`, stops the run with exit code `2` and names the
+  setting that was probably meant. Before, the default kept running without a
+  word. Unknown keys in a shared config and unknown `SENTINEL_` variables get
+  a warning. A webhook or heartbeat address in a config file gets a warning
+  too, because it is never read from there.
+- Choices such as `SENTINEL_FAIL_ON` or `SENTINEL_FIX_MODE` are read without
+  surrounding spaces and in any letter case, so `Warn` or `pr ` work.
+- `--json` output sent to another program is complete. It was cut off at
+  64 KB, which left invalid JSON.
+- Requests to the feeds and registries are tried three times when the
+  connection fails or the server answers "try again later", so a short
+  outage no longer fails the run. A failed connection names the address.
+  Behind a proxy, set `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`; the error
+  says so when it is missing.
+- The shared config address is shown without its user name, password or
+  query, which can hold an access signature, in the output, the report, the
+  card and error messages.
+- No heartbeat is sent when the fix pull requests or the dashboard failed, so
+  the monitoring service notices. The run already failed.
+- When every finding is ignored, the output says so instead of "nothing was
+  checked".
+- The pipeline examples install the tool in a step of its own, so a failed
+  install no longer looks like a finding. The GitHub example trims variable
+  values, warns about a variable it leaves out because of a line break, and
+  says that the job log shows all repository variables.
+- The GitHub release of a version is published only once the version is
+  approved on npm. Only commits on `main` can be released.
+
 ## 0.5.0 - 2026-11-25
 
 - The `cf-node-version` check handles a Node.js line that the Cloud Foundry

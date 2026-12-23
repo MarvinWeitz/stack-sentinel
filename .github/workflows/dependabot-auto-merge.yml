@@ -9,17 +9,20 @@ name: Dependabot auto-merge
 #   Actions -> General -> Workflow permissions: "Allow GitHub Actions to create and approve
 #   pull requests" (only if the branch rule requires an approval; without it the approval
 #   is skipped and auto-merge is still turned on)
+#
+# Only a push by Dependabot itself is approved. When someone else pushes to a Dependabot
+# branch, auto-merge is turned off again, so their commits wait for a real review.
 on: pull_request
 permissions:
   contents: write
   pull-requests: write
 jobs:
   auto-merge:
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - id: metadata
-        uses: dependabot/fetch-metadata@v3
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - name: Approve
         if: steps.metadata.outputs.update-type == 'version-update:semver-minor' || steps.metadata.outputs.update-type == 'version-update:semver-patch'
         continue-on-error: true
@@ -33,3 +36,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.html_url }}
         run: gh pr merge --auto --squash "$PR"
+  pushed-by-someone-else:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Turn off auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --disable-auto "$PR" || echo "Auto-merge was not on."

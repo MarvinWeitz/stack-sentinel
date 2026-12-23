@@ -96,6 +96,9 @@ The pipeline examples run Mondays 06:17 UTC; nothing else needs scheduling.
 | Workflow files left out of a fix | Changing `.github/workflows/` needs a token with the Workflows permission. |
 | Schedule stopped on GitHub | GitHub disables schedules in public repositories after 60 days without activity. Re-enable it in the Actions tab. |
 | An unknown check id | `stack-sentinel --list-checks` prints the valid ids. |
+| "is not a setting; did you mean …" | A key in the config file is misspelled (exit code `2`), or a `SENTINEL_` variable is (a warning). Use the name the message suggests. |
+| The "Install stack-sentinel" step fails | npx could not install the package: check `SENTINEL_SOURCE` and the build agent's access to the npm registry. |
+| "Cannot reach …" behind a company proxy | Set `NODE_USE_ENV_PROXY` = `1` next to `HTTPS_PROXY`; Node.js ignores the proxy without it. |
 
 ## Ignoring a finding
 

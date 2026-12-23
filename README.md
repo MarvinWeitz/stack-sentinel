@@ -41,6 +41,8 @@ and run `stack-sentinel` instead.
 Run `stack-sentinel --help` for the flags and see [Settings](#settings) for
 everything that can be changed. Exit code is `1` when a finding
 reaches `--fail-on` (default `error`), `2` when the tool itself fails.
+`npx` also exits with `1` when it cannot install the tool, so the pipeline
+examples install it in a step of its own first.
 
 To run it every week in a project's pipeline, copy one of the
 [examples](#scheduling) and set the webhook address as a secret. Nothing in
@@ -86,8 +88,22 @@ value below has a default and can be overridden. Precedence, highest first:
 
 An empty environment variable counts as not set, and so does an unexpanded
 Azure DevOps variable such as `$(NAME)`. An invalid value stops the
-run with exit code `2`. `stack-sentinel --show-config` prints every setting,
-its value and where it came from.
+run with exit code `2`. Choices such as `warn` or `pr` are read without
+surrounding spaces and in any letter case. `stack-sentinel --show-config`
+prints every setting, its value and where it came from.
+
+A misspelled setting would leave the default running, so the tool says so:
+
+- A key in the project's config file that is not a setting stops the run
+  with exit code `2` and names the setting that was probably meant.
+  Keys starting with `$` or `//`, such as `"$schema"`, are allowed.
+- An unknown key in a [shared config](#shared-config) and an unknown
+  `SENTINEL_` environment variable only get a warning in the output, because
+  a shared config also serves projects on older releases, and variables can
+  be defined for a whole organization.
+- The webhook and heartbeat addresses and the fix token get a warning when
+  they are in a config file: they are credentials and are never read from
+  there.
 
 | Config key | Flag | Environment variable | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -306,7 +322,21 @@ repository" buttons. The JSON report carries them as `links`. On other CI
 systems, set `SENTINEL_RUN_URL` and `SENTINEL_REPOSITORY_URL`.
 
 When a shared config is used, its address is printed in the output, shown at
-the bottom of the card, and included in the report as `sharedConfig`.
+the bottom of the card, and included in the report as `sharedConfig`. A user
+name, password or query in the address, which can hold an access signature,
+is left out there and in error messages.
+
+### Network and proxies
+
+Every request is tried three times, a few seconds apart, when the connection
+fails or the server answers "try again later" (HTTP 429, 502, 503 or 504). A
+request that gets no answer within `timeoutSeconds` is not tried again.
+The webhook and heartbeat are sent once, so a card never arrives twice.
+
+Behind a company proxy, set `HTTPS_PROXY` (and `NO_PROXY` where needed) and
+also `NODE_USE_ENV_PROXY=1`: Node.js ignores the proxy variables without it.
+It needs Node.js 22.21 or newer. When a request fails while a proxy variable
+is set and `NODE_USE_ENV_PROXY` is not, the error says so.
 
 ### Testing a new pipeline
 
@@ -477,7 +507,9 @@ the gap.
 - The heartbeat is sent whatever the findings are. It means "this project was
   scanned", not "this project is fine".
 - It is sent last, and only if the report was delivered. If the webhook
-  rejects the report, no heartbeat goes out, so the gap shows up.
+  rejects the report, no heartbeat goes out, so the gap shows up. The same
+  holds when the fix pull requests could not be opened or the dashboard
+  could not be updated.
 - It contains no findings, only counts.
 - If the heartbeat cannot be delivered, the run exits with code `2`.
 - It is sent as a POST with the message above. Some services only accept
@@ -538,14 +570,19 @@ Write `@latest` out with `npx`. Without it, `npx` can keep using a copy it
 downloaded earlier, which matters on build agents that are not wiped
 between runs.
 
-Releases are made by the "Release" workflow in the Actions tab, which
+Releases are made by the "Release" workflow in the Actions tab, started from
+`main`. It
 
-1. runs the tests and the live feed tests on the commit to release,
-2. requires a higher version in `package.json` than the latest one on npm,
-3. stages it on npm, with a provenance statement that ties the package to
+1. requires a commit on `main`,
+2. runs the tests and the live feed tests on it,
+3. requires a higher version in `package.json` than the latest one on npm,
+4. stages it on npm, with a provenance statement that ties the package to
    this repository and commit, and
-4. publishes that commit as the GitHub release `v<version>`, with the
-   version's entry in [`CHANGELOG.md`](CHANGELOG.md) as the release notes.
+5. once the version is approved and live on npm, publishes that commit as
+   the GitHub release `v<version>`, with the version's entry in
+   [`CHANGELOG.md`](CHANGELOG.md) as the release notes. The workflow waits
+   up to 30 minutes for the approval; after a later one, run it again and it
+   creates the release. A rejected version gets no GitHub release.
 
 Every change goes into the "Unreleased" section of `CHANGELOG.md` in its
 pull request. The "Changelog entry" check fails on pull requests that do not
@@ -562,7 +599,7 @@ npmjs.com under the package's staged versions, or with
 `npm stage approve <stage-id>`. Every release that reaches customer
 pipelines has therefore been looked at by a person.
 
-The workflow has a "dry run" option that does steps 1 and 2 and changes
+The workflow has a "dry run" option that does steps 1 to 3 and changes
 nothing.
 
 `stack-sentinel --version` prints the running version. Every report and

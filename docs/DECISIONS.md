@@ -85,8 +85,10 @@ would need state in every pipeline and make behaviour depend on history.
 Repeated identical notifications are accepted. To reduce them, raise
 `notifyOn` or run less often.
 
-**Plain JavaScript, no dependencies, no build step.** The tool is installed
-straight from GitHub with `npx`, which runs the repository as is. TypeScript
+**Plain JavaScript, no dependencies, no build step.** The tool was first
+installed straight from GitHub with `npx`, which runs the repository as is.
+Since 2026-10-19 it is installed from npm (see below), still without a build
+step. TypeScript
 is the team's convention, but it would need a compile step on every install
 or a published package. Revisit when publishing to a package registry: the
 build step exists then anyway. An in-between option, type annotations in
@@ -154,6 +156,14 @@ not defined.
 **Invalid values and unknown check ids stop the run with exit code 2.** A
 typo such as `SENTINEL_CHECKS=ui5` must not silently switch monitoring off.
 Selecting no checks at all stops the run for the same reason.
+
+**2026-12-23: Unknown keys in the project's config file stop the run too;
+elsewhere they warn.** `"failon"` or `"skipCheck"` left the defaults running
+without a word. The project's own file is pinned with the project, so an
+error there is safe. A shared config serves projects on different releases,
+and an older release would stop on a setting added later, so it only warns,
+as do unknown `SENTINEL_` variables, which can come from a whole organization.
+Keys starting with `$` or `//` are left alone, for `"$schema"` and comments.
 
 **List settings replace the default list.** Simpler to reason about than
 merging; the cost is that overriding the excluded folders means repeating
@@ -238,16 +248,17 @@ customers run different versions; the receiving side needs to see which.
 ## Distribution and releases
 
 **Pipelines install from a `stable` branch by default; exact release tags
-remain available.** First, examples pinned an exact tag (`v0.1.0`), because
-installing from `main` would mean every push changes what all customer
-pipelines run. But with every project reporting from the inside, a pinned
+remain available.** (Superseded on 2026-10-19 by the npm package, below.)
+First, examples pinned an exact tag (`v0.1.0`), because installing from
+`main` would mean every push changes what all customer pipelines run. But with every project reporting from the inside, a pinned
 tag has a cost of its own: in a dormant project nobody will ever edit that
 line, so the scanner itself goes stale there. `stable` is a branch the owner
 moves when a release has proven itself. Pipelines following it pick up
 updates on their next run; a customer who wants deliberate updates names a
 tag instead.
 
-**`stable` moves only through the "Promote to stable" workflow.** It runs
+**`stable` moves only through the "Promote to stable" workflow.** (Superseded
+on 2026-10-19: the "Release" workflow, below.) It runs
 the tests and the live feed tests on the candidate, refuses to move `stable`
 backwards or sideways, and requires a higher version in `package.json`,
 because reports identify the tool by that version. It also publishes the
@@ -282,6 +293,16 @@ or compromised release would reach all customer projects on their next run;
 the approval is the last point where a person can stop it. The trusted
 publisher on npm allows staging only, so the workflow cannot make a version
 live by itself even if it were misused.
+
+**2026-12-23: The GitHub release follows the npm approval, and only main is
+released.** The GitHub release and tag used to be created right after
+staging, so a rejected stage left a release for a version that never went
+live. The workflow now waits up to 30 minutes for the approval, and a second
+run creates the release after a later one. It refuses commits that are not
+on main and runs started from another branch; the environment "npm" should
+allow main only, so an edited copy of the workflow on a branch cannot get
+around that. Its actions are pinned by commit SHA, as in the marketplace
+repository, and npm itself by exact version.
 
 **Minimum Node.js 22.** Node.js 20 reached end of life in April 2026. The
 tool's own `node-version` check flagged this repository.

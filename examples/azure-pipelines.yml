@@ -38,6 +38,11 @@ steps:
       export SENTINEL_SOURCE="${SENTINEL_SOURCE:-@cbs-consulting/stack-sentinel@latest}"
       export SENTINEL_PATH="${SENTINEL_PATH:-.}"   # folder to scan
       export SENTINEL_PROJECT="${SENTINEL_PROJECT:-$(Build.Repository.Name)}"
+      # Install first, so a failed install cannot be mistaken for a finding (both exit with 1).
+      if ! npx --yes "$SENTINEL_SOURCE" --version; then
+        echo "##vso[task.logissue type=error]Could not install $SENTINEL_SOURCE. Check SENTINEL_SOURCE and the connection to the npm registry."
+        exit 3
+      fi
       npx --yes "$SENTINEL_SOURCE" "$SENTINEL_PATH"
     displayName: Run stack-sentinel
     env:
