@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { daysUntil, fmt, loadFeed } from '../feed.js';
 
 const CHECK = 'node-version';
@@ -165,10 +165,53 @@ export function evaluate(usage, lines, opts) {
   const rec = recommendLine(lines, opts.now, opts.minAgeDays);
   for (const f of findings) {
     if (!f.details?.recommended) continue;
+    Object.defineProperty(f, USAGE, { value: { usage, lines } }); // not part of the report
     f.recommendation = `Node.js ${rec.major} is supported until ${fmt(rec.end)}`;
     if (f.action) continue;
     const { action, fix } = moveTo(usage, rec.major);
     f.action = action;
+    if (fix) f.fix = fix;
+  }
+  return findings;
+}
+
+// What a finding with a recommendation was judged from, for alignWithBuildpack.
+const USAGE = Symbol('usage');
+
+/**
+ * A project deployed to Cloud Foundry can only move as far as the buildpack ships. The
+ * other places that set Node.js for it (.nvmrc, pipelines, images, "engines.node") follow
+ * that line too, so local builds, tests and the deployed app stay on one version. A place
+ * belongs to the app when its folder holds, or lies inside, the app's package.json folder.
+ * Changes the node-version findings in place and returns them all.
+ */
+export function alignWithBuildpack(findings) {
+  const apps = findings.filter((f) => f.check === 'cf-node-version' && f.file && f.details?.buildpackLine);
+  if (apps.length === 0) return findings;
+  const inside = (a, b) => b === '.' || a === b || a.startsWith(`${b}/`);
+  for (const f of findings) {
+    if (f.check !== CHECK || !f[USAGE]) continue;
+    const dir = posix.dirname(f.file);
+    const related = apps.filter((a) => inside(dir, posix.dirname(a.file)) || inside(posix.dirname(a.file), dir));
+    if (related.length === 0) continue;
+    const major = Math.min(...related.map((a) => Number(a.details.buildpackLine)));
+    if (major >= Number(f.details.recommended)) continue;
+    const { usage, lines } = f[USAGE];
+    const line = lines.find((l) => l.major === major);
+    const intervals = usage.spec.kind === 'range' ? usage.spec.intervals : null;
+    delete f.fix;
+    if (intervals && allowsMajor(intervals, major)) {
+      // the app is on the newest line it can be deployed with already
+      const { recommended, ...rest } = f.details;
+      f.details = rest;
+      delete f.recommendation;
+      f.action = `Keep Node.js ${major}, the newest line the Cloud Foundry buildpack ships, until it ships a newer one`;
+      continue;
+    }
+    f.details = { ...f.details, recommended: String(major) };
+    if (line) f.recommendation = `Node.js ${major} is supported until ${fmt(line.end)}`;
+    const { action, fix } = moveTo(usage, major);
+    f.action = `${action}, the newest line the Cloud Foundry buildpack ships`;
     if (fix) f.fix = fix;
   }
   return findings;

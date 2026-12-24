@@ -2,6 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checks, selectChecks } from './checks/index.js';
+import { alignWithBuildpack } from './checks/node.js';
 import { updateDashboard } from './dashboard.js';
 import { DAY } from './feed.js';
 import { listFiles } from './files.js';
@@ -123,6 +124,7 @@ export async function scan({ root, config = {}, settings = resolveSettings({ con
       findings.push({ check: check.id, severity: 'error', source: 'check', message: `Check failed to run: ${err.message}` });
     }
   }
+  alignWithBuildpack(findings);
   const run = selection.selected.map((c) => c.id);
   const failed = new Set(findings.filter((f) => f.source === 'check').map((f) => f.check));
   const { findings: kept, ignored, notes } = applyIgnores(findings, rules, { ran: run, failed });

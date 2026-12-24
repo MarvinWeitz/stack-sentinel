@@ -32,7 +32,7 @@ export const SETTINGS = [
   { key: 'scan.maxDepth', type: 'int', flag: 'max-depth', default: 8, desc: 'How many folder levels deep to scan' },
   { key: 'notify.maxFindings', type: 'int', default: 25, desc: 'Most findings listed in one Teams card' },
   { key: 'minReleaseAgeDays', type: 'int', default: 0,
-    desc: 'Recommend and move to UI5 patches and npm packages only once they were published this many days ago; 0 turns it off' },
+    desc: 'Recommend and move to UI5 patches and npm packages only once they were published this many days ago, and to a Node.js line once it has been in long-term support that long; 0 turns it off' },
   { key: 'dashboard.enabled', type: 'bool', default: false,
     desc: 'Keep one issue (GitHub) or work item (Azure DevOps) up to date with the latest report, open fix pull requests and ignored findings' },
   { key: 'dashboard.title', type: 'string', default: 'stack-sentinel: {project}', desc: 'Title of the dashboard ({project} is the project name)' },

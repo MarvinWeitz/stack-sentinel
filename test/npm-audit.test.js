@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { bulkRequest, dependencyGraph, evaluate, firstFixedVersion, installedPackages, overrideEntries, trace, unneededOverrides } from '../src/checks/npm-audit.js';
@@ -270,4 +272,20 @@ test('a fix for the fix pull requests only where npm can do it alone, after rais
   const workspaces = { lockfileVersion: 3, packages: { '': { workspaces: ['p'] }, p: { name: 'p', version: '1.0.0', dependencies: { vuln: '1.0.0' } }, 'node_modules/p': { link: true, resolved: 'p' }, 'node_modules/vuln': { version: '1.0.0' } } };
   assert.deepEqual(evaluate('package-lock.json', installedPackages(workspaces), madeAdvisories, policy, dependencyGraph(workspaces))[0].fix,
     { kind: 'npm-audit', name: 'vuln', to: '1.1.0', raise: [{ manifest: 'p/package.json', from: '1.0.0', to: '1.1.0' }] });
+});
+
+test('a pnpm or Yarn project is named as not checked instead of looking clean', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-pnpm-'));
+  try {
+    await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    await mkdir(join(root, 'web'));
+    await writeFile(join(root, 'web', 'yarn.lock'), '');
+    await writeFile(join(root, 'web', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+    const report = await scan({ root, config: { checks: ['npm-audit', 'license'] }, postJsonImpl: async () => ({}) });
+    assert.deepEqual(report.findings.map((f) => [f.check, f.severity, f.file]), [['npm-audit', 'warn', 'pnpm-lock.yaml'], ['license', 'info', 'pnpm-lock.yaml']]);
+    assert.equal(report.findings[0].message, 'pnpm-lock.yaml is a pnpm lockfile, which this check cannot read, so its packages are not checked for vulnerabilities.');
+    assert.equal(report.findings[0].action, 'Check them with "pnpm audit", or skip the npm-audit check for this project');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

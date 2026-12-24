@@ -250,6 +250,8 @@ export function evaluate(usage, buildpack, { now, warnDays }) {
   if (!findings.some((f) => f.severity !== 'info') && usage.range) {
     add('ok', `${what} resolves to Node.js ${show(picked)} in the Cloud Foundry buildpack.`, { resolved: show(picked) });
   }
+  // the line the app can move to, so the other places that set Node.js for it can follow (see alignWithBuildpack)
+  for (const f of findings) f.details = { ...f.details, buildpackLine: String(target) };
   return findings;
 }
 

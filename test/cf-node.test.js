@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildpacksOf, evaluate, nodeModules, parseBuildpackManifest, readList } from '../src/checks/cf-node.js';
@@ -138,4 +140,29 @@ test('loads the manifest from a URL as text, and a manifest without Node.js fail
     fetchTextImpl: async () => 'language: nodejs\n',
   });
   assert.match(broken.findings[0].message, /Check failed to run: the buildpack manifest lists no Node\.js versions/);
+});
+
+test('the other places that set Node.js for a Cloud Foundry app follow the line the buildpack ships', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-align-'));
+  try {
+    await writeFile(join(root, 'mta.yaml'), 'modules:\n  - name: srv\n    type: nodejs\n    path: .\n');
+    await writeFile(join(root, 'package.json'), '{\n  "name": "a",\n  "engines": {\n    "node": "^22"\n  }\n}\n');
+    await writeFile(join(root, '.nvmrc'), '22\n');
+    await writeFile(join(root, 'Dockerfile'), 'FROM node:24-alpine\n');
+    // Node.js 26 is the newest long-term support line by then, but the buildpack ships 22 and 24
+    const later = new Date('2026-12-01T00:00:00Z');
+    const report = await scan({
+      root, now: later,
+      config: { checks: ['node-version', 'cf-node-version'], node: { feed: fixture('node-schedule.json') }, cf: { feed: fixture('buildpack-manifest.yml') } },
+    });
+    const node = report.findings.filter((f) => f.check === 'node-version');
+    assert.deepEqual(node.map((f) => [f.file, f.details.recommended ?? null, f.fix?.to ?? null, f.action]), [
+      ['.nvmrc', '24', '24', 'Change it to "24", the newest line the Cloud Foundry buildpack ships'],
+      ['package.json', '24', '^24', 'Set "engines.node" to "^24", the newest line the Cloud Foundry buildpack ships'],
+      ['Dockerfile', null, null, 'Keep Node.js 24, the newest line the Cloud Foundry buildpack ships, until it ships a newer one'],
+    ]);
+    assert.equal(node[0].recommendation, 'Node.js 24 is supported until 2028-04-30');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

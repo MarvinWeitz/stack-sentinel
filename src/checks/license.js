@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { unreadLockfiles } from './lockfiles.js';
 
 const CHECK = 'license';
 
@@ -160,7 +161,11 @@ export const licenseCheck = {
   async run(ctx) {
     const cfg = ctx.config.license;
     const lockRe = new RegExp(cfg.lockfilePattern);
-    const findings = [];
+    const findings = unreadLockfiles(ctx.files, lockRe).map(({ file, tool }) => ({
+      check: CHECK, severity: 'info', source: 'lockfile', file,
+      message: `${file} is a ${tool} lockfile, which this check cannot read, so the licenses of its packages are not checked.`,
+      action: 'Check the licenses another way, or skip the license check for this project',
+    }));
     for (const lockfile of ctx.files.filter((f) => lockRe.test(f))) {
       let lock;
       try {

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
+import { unreadLockfiles } from './lockfiles.js';
 import { compareVersions, formatVersion, parseRange, satisfies, toVersion } from './node.js';
 
 const CHECK = 'npm-audit';
@@ -463,9 +464,14 @@ export const npmAuditCheck = {
     const cfg = ctx.config.audit;
     const lockRe = new RegExp(cfg.lockfilePattern);
     const lockfiles = ctx.files.filter((f) => lockRe.test(f));
-    if (lockfiles.length === 0) return [];
+    // a pnpm, Yarn or Bun project is not checked, and must not look as if it were
+    const findings = unreadLockfiles(ctx.files, lockRe).map(({ file, tool, audit }) => ({
+      check: CHECK, severity: 'warn', source: 'lockfile', file,
+      message: `${file} is a ${tool} lockfile, which this check cannot read, so its packages are not checked for vulnerabilities.`,
+      action: `Check them with ${audit}, or skip the npm-audit check for this project`,
+    }));
+    if (lockfiles.length === 0) return findings;
     const url = `${cfg.registry.replace(/\/+$/, '')}/-/npm/v1/security/advisories/bulk`;
-    const findings = [];
     for (const lockfile of lockfiles) {
       let lock;
       try {
