@@ -94,6 +94,15 @@ test('applies a group to the files as given and reports what did not apply', asy
   assert.match(pullRequestBody(group, [titled], report), /Reported by @\u200boctocat, see #\u200b123, in @sap\/cds\./);
 });
 
+test('a path that leads out of the scanned folder is never changed, as a lockfile can name one', async () => {
+  const change = (file) => ({ file, finding: { fix: { kind: 'npm-dependency', name: 'a', from: '1.0.0', to: '1.0.5' } } });
+  const read = async () => '{"dependencies":{"a":"1.0.0"}}';
+  const { files, applied, skipped } = await applyGroup({ changes: [change('../other/package.json'), change('/etc/package.json'), change('C:/x/package.json'), change('a/../../package.json'), change('a/package.json')] }, read);
+  assert.deepEqual([...files.keys()], ['a/package.json']);
+  assert.equal(applied.length, 1);
+  assert.deepEqual([...new Set(skipped.map((s) => s.reason))], ['it is outside the scanned folder']);
+});
+
 test('unneeded npm overrides become their own group', async () => {
   const report = await scan({
     root: fixture('audit-overrides'), now, config: { checks: ['npm-audit'] },

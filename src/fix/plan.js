@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import { atLeast } from '../severity.js';
 import { applyFix } from './edits.js';
 import { unmention } from './notes.js';
@@ -99,12 +100,22 @@ export function describe(id, changes) {
  * file). Returns { files: Map(file -> new text), applied: [change], skipped: [{ change, reason }] }.
  * Files that end up as they were are left out of `files`.
  */
+const outside = (file) => {
+  const path = posix.normalize(String(file).replace(/\\/g, '/'));
+  return posix.isAbsolute(path) || /^[a-z]:/i.test(path) || path === '..' || path.startsWith('../');
+};
+
 export async function applyGroup(group, read) {
   const texts = new Map();
   const before = new Map();
   const applied = [];
   const skipped = [];
   for (const change of group.changes) {
+    // a path from a lockfile is the project's text, and "../" in it must not reach other folders
+    if (outside(change.file)) {
+      skipped.push({ change, reason: 'it is outside the scanned folder' });
+      continue;
+    }
     if (!texts.has(change.file)) {
       const text = await read(change.file);
       texts.set(change.file, text);

@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- Fixes never change a file outside the scanned folder. A crafted
+  `package-lock.json` could name a `package.json` above it, which
+  `--fix apply` would then have changed.
 - Advisory titles quoted in fix pull requests and the GitHub dashboard no
   longer notify the GitHub accounts or link the issues they mention.
 - When the `cap` and `npm-audit` fixes run npm, they pass on only the

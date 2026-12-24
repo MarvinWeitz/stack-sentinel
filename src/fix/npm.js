@@ -124,9 +124,9 @@ async function lockfileFolder(dir, read, at) {
   }
 }
 
-/** The workspace folders a lockfile lists, relative to it: its packages outside node_modules. */
+/** The workspace folders a lockfile lists, relative to it: its packages outside node_modules, and not above it. */
 const workspacesOf = (lockText) => Object.keys(JSON.parse(lockText).packages ?? {})
-  .filter((path) => path !== '' && !path.split('/').includes('node_modules'));
+  .filter((path) => path !== '' && !path.split('/').includes('node_modules') && !path.split(/[\\/]/).includes('..') && !posix.isAbsolute(path));
 
 /**
  * Brings the package-lock.json that covers each changed package.json up to date, by running
