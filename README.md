@@ -345,6 +345,12 @@ npm runs in a temporary folder with only `package-lock.json`, `.npmrc` and
 the `package.json` files the lockfile covers (the project's and those of its
 npm workspaces), so no packages are installed and no package scripts run. It
 needs `npm` on the path and access to the registry, as an `npm install` has.
+From `.npmrc` it gets only the settings for registries, signing in to them,
+proxies, certificates and how dependencies are resolved (such as
+`legacy-peer-deps`); others, such as `script-shell` or `git`, could start a
+program and are left out. The pipeline's tokens and the `SENTINEL_`
+variables are not passed to npm, unless `.npmrc` names one, as in
+`//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}`.
 
 Nothing else is changed automatically: not `minUI5Version`, which states
 which versions an app supports, and not a missing `"engines.node"` outside

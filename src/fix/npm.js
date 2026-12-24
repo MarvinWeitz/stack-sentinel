@@ -19,10 +19,18 @@ const commands = (kind, names) => (kind === 'audit'
   ? [INSTALL, ['update', ...names, '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund']]
   : [INSTALL]);
 
-/** Runs npm in `cwd`. npm.cmd on Windows only starts through a shell; the arguments are fixed. */
-export function npm(args, cwd, timeoutSeconds) {
+/**
+ * Arguments as cmd.exe passes them on: npm.cmd only starts through a shell on Windows, and
+ * there ">" in "lodash@>=4.17.21" would send the output to a file named "=4.17.21". An
+ * argument with such a character is put in double quotes, which npm receives without them.
+ */
+export const forCmd = (args) => args.map((a) => (/[\s"&|<>^()%!]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a));
+
+/** Runs npm in `cwd` with the environment `env`. The arguments are fixed, or versions and dates. */
+export function npm(args, cwd, timeoutSeconds, { env = process.env, platform = process.platform, run = execFile } = {}) {
+  const windows = platform === 'win32';
   return new Promise((resolve, reject) => {
-    execFile(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, { cwd, timeout: timeoutSeconds * 1000, shell: process.platform === 'win32', maxBuffer: 16 << 20 },
+    run(windows ? 'npm.cmd' : 'npm', windows ? forCmd(args) : args, { cwd, timeout: timeoutSeconds * 1000, shell: windows, maxBuffer: 16 << 20, env },
       (err, stdout, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(stdout)));
   });
 }
@@ -48,6 +56,28 @@ function versionsIn(lockText, name) {
     .map(([, p]) => p.version).sort(older);
 }
 
+/**
+ * The settings of a project's .npmrc that npm is given: where packages come from, how to sign
+ * in there, and what changes how the lockfile is resolved. The project's .npmrc is anyone's
+ * with write access to it, and settings such as script-shell, git or node-options could start
+ * a program of theirs in the pipeline, so all others are left out.
+ */
+const NPMRC_KEYS = new RegExp('^(?:registry|@[^:\\s]+:registry|//\\S+:(?:_authToken|_auth|username|_password|email|always-auth|certfile|keyfile)'
+  + '|always-auth|strict-ssl|ca|ca\\[\\]|proxy|https-proxy|noproxy|legacy-peer-deps|strict-peer-deps|engine-strict|install-strategy|install-links'
+  + '|prefer-dedupe|omit|include|lockfile-version|fetch-retries|fetch-retry-factor|fetch-retry-mintimeout|fetch-retry-maxtimeout|fetch-timeout|maxsockets)$');
+export const safeNpmrc = (text) => text.split(/\r?\n/).filter((line) => NPMRC_KEYS.test(line.split('=')[0].trim())).join('\n');
+
+/**
+ * The environment npm runs in: without the pipeline's tokens and stack-sentinel's own
+ * settings (its webhook address among them), unless the .npmrc names one, as in
+ * "//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}".
+ */
+const SECRETS = /^(?:GITHUB_TOKEN|GH_TOKEN|SYSTEM_ACCESSTOKEN|SENTINEL_\w*|ACTIONS_RUNTIME_\w*|ACTIONS_ID_TOKEN_REQUEST_\w*|ACTIONS_CACHE_URL|ACTIONS_RESULTS_URL)$/i;
+export function npmEnv(npmrc = '', env = process.env) {
+  const named = new Set([...npmrc.matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]));
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !SECRETS.test(key) || named.has(key)));
+}
+
 /** What `npm view --json` printed, or null when it printed nothing. */
 const viewed = (out) => JSON.parse(String(out ?? '').trim() || 'null');
 
@@ -57,13 +87,13 @@ const viewed = (out) => JSON.parse(String(out ?? '').trim() || 'null');
  * above it that the registry has, keeping its style. A release its authors deprecated, such
  * as lodash 4.18.0 ("Bad release"), is passed over. Null when npm cannot tell.
  */
-async function published(run, spec, name, cwd, timeoutSeconds, age) {
+async function published(run, spec, name, age) {
   const base = spec.replace(/^[\^~]/, '');
   try {
-    const out = viewed(await run(['view', `${name}@>=${base}`, 'version', '--json', ...age], cwd, timeoutSeconds));
+    const out = viewed(await run(['view', `${name}@>=${base}`, 'version', '--json', ...age]));
     const versions = (Array.isArray(out) ? out : [out]).filter((v) => typeof v === 'string');
     for (const version of versions.slice(0, MAX_LOOKUPS)) {
-      if (!viewed(await run(['view', `${name}@${version}`, 'deprecated', '--json'], cwd, timeoutSeconds))) return spec.replace(base, version);
+      if (!viewed(await run(['view', `${name}@${version}`, 'deprecated', '--json']))) return spec.replace(base, version);
     }
     return null;
   } catch {
@@ -165,13 +195,15 @@ export async function refreshLockfiles(group, files, read, { run = npm, timeoutS
       giveUp('there is no package.json next to it');
       continue;
     }
-    const npmrc = await read(at(root, '.npmrc'));
+    const found = await read(at(root, '.npmrc'));
+    const npmrc = found == null ? null : safeNpmrc(found);
     const tmp = await mkdtemp(join(tmpdir(), 'stack-sentinel-'));
+    const exec = (args) => run(args, tmp, timeoutSeconds, { env: npmEnv(npmrc ?? '') });
     try {
-      if (npmrc != null) await writeFile(join(tmp, '.npmrc'), npmrc);
+      if (npmrc != null) await writeFile(join(tmp, '.npmrc'), `${npmrc}\n`);
       for (const c of here.filter((h) => h.finding.fix.kind === 'npm-dependency')) {
         const m = [...manifests.values()].find((v) => v.path === c.file);
-        const spec = m && await published(run, c.finding.fix.to, c.finding.fix.name, tmp, timeoutSeconds, age);
+        const spec = m && await published(exec, c.finding.fix.to, c.finding.fix.name, age);
         const moved = spec && spec !== c.finding.fix.to ? applyFix(m.text, { fix: { ...c.finding.fix, from: c.finding.fix.to, to: spec } }) : {};
         if (!moved.text) continue;
         m.text = moved.text;
@@ -183,7 +215,7 @@ export async function refreshLockfiles(group, files, read, { run = npm, timeoutS
       }
       await writeFile(join(tmp, 'package-lock.json'), lock);
       const names = [...new Set(here.filter((c) => c.finding.fix.kind === 'npm-audit').map((c) => c.finding.fix.name))].sort();
-      for (const args of commands(group.lockfile, names)) await run([...args, ...age], tmp, timeoutSeconds);
+      for (const args of commands(group.lockfile, names)) await exec([...args, ...age]);
       const next = await readFile(join(tmp, 'package-lock.json'), 'utf8');
       // an ignored package npm still had to move, because a package it moved needs a newer one
       for (const name of ignored.filter((n) => !names.includes(n))) {

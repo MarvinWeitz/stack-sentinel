@@ -581,7 +581,12 @@ lockfile correctly; a hand-written one would be a guess. When asked for
 (`fix.groups` names `cap` or `npm-audit`, neither is on by default), npm runs
 with `--package-lock-only --ignore-scripts` in a temporary folder holding
 only `package.json`, `package-lock.json` and `.npmrc`: nothing is installed,
-no package scripts run, and the checkout is not touched. The scan itself
+no package scripts run, and the checkout is not touched. Anyone who can push
+to the project can write its `.npmrc`, and the pipeline holds a token that
+can write to the repository, so `.npmrc` is cut down to an allow list of
+registry, sign-in and resolution settings (no `script-shell`, `git` or
+`node-options`, which could start a program), and npm runs without the
+pipeline's tokens unless `.npmrc` names one for a private registry. The scan itself
 still starts no process. For a lockfile that covers npm workspaces, every
 workspace's `package.json` goes into the folder too, found from the
 lockfile's own list of them, so npm sees the whole project. `cap` opens as a

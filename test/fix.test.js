@@ -9,7 +9,7 @@ import { applyFix } from '../src/fix/edits.js';
 import { TRAILER, githubProvider } from '../src/fix/github.js';
 import { azureProvider } from '../src/fix/azure.js';
 import { applyFixes, detectProvider, openPullRequests } from '../src/fix/index.js';
-import { refreshLockfiles } from '../src/fix/npm.js';
+import { forCmd, npm, refreshLockfiles } from '../src/fix/npm.js';
 import { applyGroup, fitBody, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
 import { teamsPayload } from '../src/notifiers/webhook.js';
 import { resolveSettings } from '../src/settings.js';
@@ -783,6 +783,34 @@ test('lockfiles: npm runs in a folder with package.json, package-lock.json and .
   const cap = await refreshLockfiles({ lockfile: 'install', changes: [{ file: 'x/package.json', finding: { fix: { kind: 'cap-upgrade' } } }] },
     new Map([['x/package.json', '{}']]), async () => null, { run: failing });
   assert.deepEqual([cap.skipped, [...cap.files.keys()]], [[], ['x/package.json']]);
+});
+
+test('npm gets only the registry settings of .npmrc, and none of the pipeline\'s tokens it does not name', async () => {
+  const npmrc = ['registry=https://npm.example/', '//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}', 'script-shell=./evil.sh', 'git = ./evil.sh', 'node-options=--require ./evil.js', 'legacy-peer-deps=true'].join('\n');
+  const disk = { 'package-lock.json': lockWith('2.0.0'), '.npmrc': npmrc };
+  const seen = [];
+  const run = async (args, cwd, timeout, { env }) => { seen.push([await readFile(join(cwd, '.npmrc'), 'utf8'), env]); };
+  const before = process.env;
+  process.env = { ...before, GITHUB_TOKEN: 'gh', SYSTEM_ACCESSTOKEN: 'az', SENTINEL_FIX_TOKEN: 'fix', SENTINEL_WEBHOOK_URL: 'https://hook', NPM_TOKEN: 'npm' };
+  try {
+    await refreshLockfiles({ lockfile: 'install', changes: [{ file: 'package.json', finding: { fix: { kind: 'cap-upgrade' } } }] }, new Map([['package.json', '{}']]), async (f) => disk[f] ?? null, { run });
+  } finally {
+    process.env = before;
+  }
+  const [[written, env]] = seen;
+  assert.equal(written, 'registry=https://npm.example/\n//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}\nlegacy-peer-deps=true\n');
+  assert.equal(env.GITHUB_TOKEN, 'gh'); // the .npmrc names it
+  assert.equal(env.NPM_TOKEN, 'npm');
+  for (const name of ['SYSTEM_ACCESSTOKEN', 'SENTINEL_FIX_TOKEN', 'SENTINEL_WEBHOOK_URL']) assert.equal(env[name], undefined, name);
+});
+
+test('on Windows, npm goes through cmd.exe with ">" quoted, so a version range is not taken for a redirect', async () => {
+  assert.deepEqual(forCmd(['view', 'lodash@>=4.17.21', 'version', '--json']), ['view', '"lodash@>=4.17.21"', 'version', '--json']);
+  const calls = [];
+  const run = (file, args, options, done) => { calls.push([file, args, options.shell]); done(null, '"4.18.1"'); };
+  assert.equal(await npm(['view', 'a@>=1.0.0'], '.', 10, { platform: 'win32', run }), '"4.18.1"');
+  await npm(['view', 'a@>=1.0.0'], '.', 10, { platform: 'linux', run });
+  assert.deepEqual(calls, [['npm.cmd', ['view', '"a@>=1.0.0"'], true], ['npm', ['view', 'a@>=1.0.0'], false]]);
 });
 
 test('npm audit: one pull request with the raised range and the lockfile npm wrote; what npm left is not listed', async () => {

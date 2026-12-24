@@ -10,6 +10,13 @@ release notes.
 
 ## Unreleased
 
+- When the `cap` and `npm-audit` fixes run npm, they pass on only the
+  registry, sign-in and resolution settings of the project's `.npmrc`, and
+  none of the pipeline's tokens unless `.npmrc` names one. Before, a setting
+  such as `script-shell` in `.npmrc` could start a program that saw
+  `GITHUB_TOKEN`.
+- On Windows, the version lookup of the `npm-audit` fix quotes the version
+  range, which `cmd.exe` otherwise took for a redirect.
 - Azure DevOps: a personal access token in `SENTINEL_FIX_TOKEN` is sent the
   way Microsoft documents it (Basic), so it signs in. The pipeline's own
   token is sent as before.
