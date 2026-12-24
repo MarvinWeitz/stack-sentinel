@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluate, frameworkName, hostUi5Type, indexFeed, previewFromUi5Yaml, recommend, normaliseStatus, parseQuarter, readManifest, versionFromUi5Yaml, versionsFromHtml } from '../src/checks/ui5.js';
+import { bootstrapsFromHtml, evaluate, frameworkName, hostUi5Type, indexFeed, previewFromUi5Yaml, recommend, normaliseStatus, parseQuarter, readManifest, versionFromUi5Yaml, versionsFromHtml } from '../src/checks/ui5.js';
+import { applyFix } from '../src/fix/edits.js';
 import { selectChecks } from '../src/checks/index.js';
 import { scan } from '../src/cli.js';
 import { teamsPayload } from '../src/notifiers/webhook.js';
@@ -79,6 +80,44 @@ test('recommends the long-term version with the longest maintenance, never a dow
   assert.equal(newer.details, undefined);
   // unknown and skipped versions get the advice too
   assert.match(run('framework', '1.50.0')[0].recommendation, /^UI5 1\.148 is/);
+});
+
+test('a version newer than every line in the feed is not moved back to an older one', () => {
+  const [next] = run('framework', '2.0.0');
+  assert.equal(next.severity, 'warn');
+  assert.equal(next.message, 'UI5 2.0 is newer than every version in the version overview, so its maintenance is not known yet.');
+  assert.equal(next.fix, undefined);
+  assert.equal(next.details, undefined);
+});
+
+test('warnings on a line that should be left say what to move to', () => {
+  const small = indexFeed({
+    versions: [
+      { version: '1.148.*', support: 'Maintenance', lts: true, eom: 'Q3/2027', eomm: 'Q3/2027' },
+      { version: '1.150.*', support: 'Maintenance', lts: false, eom: 'Q3/2027', eomm: 'Q3/2027' },
+      { version: '1.133.*', support: 'Out of maintenance', lts: false, eom: 'Q3/2025', eomm: 'Q3/2025' },
+    ],
+    patches: [{ version: '1.148.12' }, { version: '1.133.5', eocp: 'Q4/2026' }, { version: '1.150.1' }],
+  });
+  const onCdn = evaluate({ kind: 'bootstrap', file: 'f', version: '1.133.5', host: 'ui5.sap.com' }, small, policy);
+  const leaving = onCdn.find((f) => /will be removed from the CDN after/.test(f.message));
+  assert.equal(leaving.action, 'Load a fixed version: https://ui5.sap.com/1.148.12/resources/sap-ui-core.js');
+  // a newer line that is not long-term: the next long-term one is the way on
+  const [notLts] = evaluate({ kind: 'framework', file: 'f', version: '1.150.1' }, small, policy);
+  assert.equal(notLts.action, 'Move to the next long-term maintenance version once SAP releases it');
+  // an older one that is not long-term moves to the long-term one above it
+  const withNewer = indexFeed({ ...feed, versions: [...feed.versions, { version: '1.140.*', support: 'Maintenance', lts: false, eom: 'Q1/2027', eomm: 'Q1/2027' }] });
+  const [older] = evaluate({ kind: 'framework', file: 'f', version: '1.140.0' }, withNewer, { ...policy, warnDays: 0 });
+  assert.equal(older.details.recommended, '1.148');
+  assert.equal(older.action, 'Set framework.version to 1.148.12');
+});
+
+test('bootstrap URLs without a scheme or through the cache buster are read and changed', () => {
+  const html = '<script src="//ui5.sap.com/1.120.0/resources/sap-ui-core.js"></script>\n'
+    + '<script src="https://ui5.sap.com/1.120.0/resources/sap-ui-cachebuster/sap-ui-core.js"></script>';
+  assert.deepEqual(bootstrapsFromHtml(html, hosts), [{ host: 'ui5.sap.com', version: '1.120.0' }, { host: 'ui5.sap.com', version: '1.120.0' }]);
+  const { text } = applyFix(html, { version: '1.120.0', fix: { kind: 'ui5-bootstrap', to: '1.148.12', host: 'ui5.sap.com' } });
+  assert.equal(text, html.replaceAll('1.120.0', '1.148.12'));
 });
 
 test('non-LTS maintenance version warns, unless requireLts is off', () => {

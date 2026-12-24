@@ -124,7 +124,7 @@ A misspelled setting would leave the default running, so the tool says so:
 | `scan.exclude` | `--exclude` | `SENTINEL_SCAN_EXCLUDE` | `node_modules,.git,dist,build,gen,coverage,.cache` | Folder names that are not scanned (replaces the default list) |
 | `scan.maxDepth` | `--max-depth` | `SENTINEL_SCAN_MAX_DEPTH` | `8` | How many folder levels deep to scan |
 | `notify.maxFindings` |  | `SENTINEL_NOTIFY_MAX_FINDINGS` | `25` | Most findings listed in one Teams card |
-| `minReleaseAgeDays` |  | `SENTINEL_MIN_RELEASE_AGE_DAYS` | `0` | Recommend and move to UI5 patches and npm packages only once they were published this many days ago; 0 turns it off (see [Fix pull requests](#fix-pull-requests)) |
+| `minReleaseAgeDays` |  | `SENTINEL_MIN_RELEASE_AGE_DAYS` | `0` | Recommend and move to UI5 patches and npm packages only once they were published this many days ago, and to a Node.js line once it has been in long-term support that long; 0 turns it off (see [Fix pull requests](#fix-pull-requests)) |
 | `dashboard.enabled` |  | `SENTINEL_DASHBOARD_ENABLED` | `false` | Keep one issue (GitHub) or work item (Azure DevOps) up to date with the latest report, open fix pull requests and ignored findings (see [Dashboard](#dashboard)) |
 | `dashboard.title` |  | `SENTINEL_DASHBOARD_TITLE` | `stack-sentinel: {project}` | Title of the dashboard (`{project}` is the project name) |
 | `dashboard.label` |  | `SENTINEL_DASHBOARD_LABEL` | `stack-sentinel` | Label (GitHub) or tag (Azure DevOps) the dashboard is found by |
@@ -169,7 +169,7 @@ A misspelled setting would leave the default running, so the tool says so:
 | `audit.warnAt` |  | `SENTINEL_AUDIT_WARN_AT` | `high` | Advisory severity from which a vulnerability is a warning (below: info): `info`, `low`, `moderate`, `high`, `critical` |
 | `audit.errorAt` |  | `SENTINEL_AUDIT_ERROR_AT` | `critical` | Advisory severity from which a vulnerability is an error: `info`, `low`, `moderate`, `high`, `critical` |
 | `license.lockfilePattern` |  | `SENTINEL_LICENSE_LOCKFILE_PATTERN` | `(^\|/)(package-lock\|npm-shrinkwrap)\.json$` | Lockfiles whose installed packages' licenses are checked (regex on the relative path) |
-| `license.deny` |  | `SENTINEL_LICENSE_DENY` | `AGPL-1.0,AGPL-3.0,GPL-1.0,GPL-2.0,GPL-3.0,SSPL-1.0,EUPL-1.1,EUPL-1.2,OSL-3.0` | SPDX license ids that are errors (strong copyleft by default; -only and -or-later variants match; replaces the default list) |
+| `license.deny` |  | `SENTINEL_LICENSE_DENY` | `AGPL-1.0,AGPL-3.0,GPL-1.0,GPL-2.0,GPL-3.0,SSPL-1.0,EUPL-1.0,EUPL-1.1,EUPL-1.2,OSL-1.0,OSL-1.1,OSL-2.0,OSL-2.1,OSL-3.0` | SPDX license ids that are errors (strong copyleft by default; -only and -or-later variants match, and so do names like GPLv3; replaces the default list) |
 | `license.allow` |  | `SENTINEL_LICENSE_ALLOW` | `(none)` | SPDX license ids that are allowed; when set, any other license is a warning (default: everything not denied) |
 | `license.unknown` |  | `SENTINEL_LICENSE_UNKNOWN` | `info` | Severity for a package without an SPDX license, e.g. "SEE LICENSE IN LICENSE" or none: `ok`, `info`, `warn`, `error` |
 

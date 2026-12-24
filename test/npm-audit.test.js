@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { bulkRequest, dependencyGraph, evaluate, firstFixedVersion, installedPackages, overrideEntries, trace, unneededOverrides } from '../src/checks/npm-audit.js';
@@ -56,10 +58,36 @@ test('the action names the first version past every advisory', () => {
   assert.equal(firstFixedVersion([4, 17, 20], [{ vulnerable_versions: '<4.17.21' }, { vulnerable_versions: '>=4.0.0 <=4.17.23' }]), '4.17.24');
   assert.equal(firstFixedVersion([1, 2, 5], [{ vulnerable_versions: '<0.2.4 || >=1.0.0 <1.2.6' }]), '1.2.6');
   assert.equal(firstFixedVersion([1, 0, 0], [{ vulnerable_versions: '>=0.0.0' }]), null);
+  // the version past the installed one's advisories is moved on when another advisory names it
+  const next = [{ vulnerable_versions: '>=15.0.0 <15.4.7' }, { vulnerable_versions: '>=15.4.7 <15.4.9' }, { vulnerable_versions: '>=16.0.0 <16.0.2' }];
+  assert.equal(firstFixedVersion([15, 2, 0], next.slice(0, 1), next), '15.4.9');
+  assert.equal(firstFixedVersion([15, 2, 0], next.slice(0, 1), [...next, { vulnerable_versions: '>=15.4.9' }]), null);
   const findings = evaluate('apps/orders/package-lock.json', packages, advisories, policy);
   assert.equal(byName(findings, 'minimist').action, 'Update minimist to 1.2.6 or later (run "npm audit fix" in apps/orders)');
   const unfixed = evaluate('package-lock.json', [{ name: 'x', version: '1.0.0', dev: false }], { x: [{ title: 't', severity: 'high', vulnerable_versions: '*' }] }, policy);
   assert.match(unfixed[0].action, /^No fixed version of x is known yet/);
+});
+
+test('pre-release versions are judged like npm audit judges them', () => {
+  const express = [{ title: 'Open redirect', severity: 'moderate', vulnerable_versions: '<4.19.2 || >=5.0.0-alpha.1 <5.0.0-beta.3' }];
+  const [beta] = evaluate('package-lock.json', [{ name: 'express', version: '5.0.0-beta.1', dev: false }], { express }, policy);
+  assert.equal(beta.message, 'express 5.0.0-beta.1 has a known vulnerability, the worst moderate: Open redirect.');
+  assert.equal(beta.action, 'Update express to 5.0.0-beta.3 or later (run "npm audit fix" in the project folder)');
+  assert.deepEqual(evaluate('package-lock.json', [{ name: 'express', version: '5.0.0-beta.3', dev: false }], { express }, policy), []);
+  // a pre-release comes before its release, so "<5.0.0" names it
+  assert.equal(evaluate('l', [{ name: 'x', version: '5.0.0-rc.1', dev: false }], { x: [{ title: 't', severity: 'high', vulnerable_versions: '<5.0.0' }] }, policy).length, 1);
+});
+
+test('an advisory range in GitHub\'s style is read, and one that cannot be read is still reported', () => {
+  const comma = { x: [{ title: 't', severity: 'critical', vulnerable_versions: '>= 1.0.0, < 2.0.0' }] };
+  const [found] = evaluate('l', [{ name: 'x', version: '1.5.0', dev: false }], comma, policy);
+  assert.equal(found.severity, 'error');
+  assert.match(found.action, /^Update x to 2\.0\.0 or later/);
+  const odd = { x: [{ title: 't', severity: 'critical', vulnerable_versions: 'all before the fix' }] };
+  const [unread] = evaluate('l', [{ name: 'x', version: '1.5.0', dev: false }], odd, policy);
+  assert.equal(unread.severity, 'error');
+  assert.equal(unread.action, 'Read the advisories of x and update it to a version they do not name: the affected versions "all before the fix" could not be read, so no fixed version is named');
+  assert.equal(unread.fix, undefined);
 });
 
 // A made-up project: web brings in vuln through router, which pins it below the fix, and
@@ -148,10 +176,10 @@ test('workspaces and lockfile version 1 are traced too', () => {
 
 test('reads plain and scoped overrides', () => {
   assert.deepEqual(overrideEntries({ a: '1.0.0', '@s/b@^1': '1.2.0', c: { '.': '2.0.0', d: '3.0.0', e: { f: '1.0.0' } } }), [
-    { name: 'a', parent: null, key: '"a"', path: ['a'] },
-    { name: '@s/b', parent: null, key: '"@s/b@^1"', path: ['@s/b@^1'] },
-    { name: 'c', parent: null, key: '"c"', path: ['c', '.'] },
-    { name: 'd', parent: 'c', key: '"d" under "c"', path: ['c', 'd'] },
+    { name: 'a', parent: null, key: '"a"', path: ['a'], spec: '1.0.0' },
+    { name: '@s/b', parent: null, key: '"@s/b@^1"', path: ['@s/b@^1'], spec: '1.2.0' },
+    { name: 'c', parent: null, key: '"c"', path: ['c', '.'], spec: '2.0.0' },
+    { name: 'd', parent: 'c', key: '"d" under "c"', path: ['c', 'd'], spec: '3.0.0' },
   ]);
   assert.deepEqual(overrideEntries(undefined), []);
 });
@@ -175,6 +203,18 @@ test('an override is reported when it no longer does anything', () => {
   assert.equal(loose.action, 'Remove "proxy-addr" from "overrides" in apps/orders/package.json, then run "npm install" in apps/orders');
   assert.deepEqual(loose.details.askedBy, [{ by: 'express 5.2.1', range: '^2.0.7' }]);
   assert.equal(check('^2.0.7', { express: { 'proxy-addr': '^2.0.8' } }).length, 1);
+
+  // an exact version or a lower top may hold the package back on purpose: reported, not removed
+  for (const spec of ['2.0.8', '~2.0.8', '>=2.0.8 <2.1.0', '$proxy-addr']) {
+    const [held] = check('^2.0.7', { 'proxy-addr': spec });
+    assert.equal(held.fix, undefined, spec);
+    assert.equal(held.details.holdsBack, true, spec);
+  }
+  const [held] = check('^2.0.7', { 'proxy-addr': '2.0.8' });
+  assert.equal(held.message, 'The override for proxy-addr in apps/orders/package.json may no longer be needed: express 5.2.1 (asks for "^2.0.7") '
+    + 'already allows the installed 2.0.8, but also newer versions than "2.0.8", which the override holds back.');
+  assert.equal(held.action, 'If proxy-addr is not held back on purpose, remove "proxy-addr" from "overrides" in apps/orders/package.json, then run "npm install" in apps/orders');
+  assert.deepEqual(check('^2.0.7', { 'proxy-addr': '>=2.0.8' })[0].fix, { kind: 'npm-override-remove', path: ['proxy-addr'] });
 
   // express still pins the vulnerable version: the override is doing its job
   assert.deepEqual(check('2.0.7', { 'proxy-addr': '^2.0.8' }), []);
@@ -239,4 +279,20 @@ test('a fix for the fix pull requests only where npm can do it alone, after rais
   assert.deepEqual(evaluate('package-lock.json', installedPackages(two), madeAdvisories, policy, dependencyGraph(two))[0].fix.raise, [
     { manifest: 'p/package.json', from: '1.0.0', to: '1.1.0' }, { manifest: 'q/package.json', from: '1.0.0', to: '1.1.0' },
   ]);
+});
+
+test('a pnpm or Yarn project is named as not checked instead of looking clean', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-pnpm-'));
+  try {
+    await writeFile(join(root, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
+    await mkdir(join(root, 'web'));
+    await writeFile(join(root, 'web', 'yarn.lock'), '');
+    await writeFile(join(root, 'web', 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': {} } }));
+    const report = await scan({ root, config: { checks: ['npm-audit', 'license'] }, postJsonImpl: async () => ({}) });
+    assert.deepEqual(report.findings.map((f) => [f.check, f.severity, f.file]), [['npm-audit', 'warn', 'pnpm-lock.yaml'], ['license', 'info', 'pnpm-lock.yaml']]);
+    assert.equal(report.findings[0].message, 'pnpm-lock.yaml is a pnpm lockfile, which this check cannot read, so its packages are not checked for vulnerabilities.');
+    assert.equal(report.findings[0].action, 'Check them with "pnpm audit", or skip the npm-audit check for this project');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

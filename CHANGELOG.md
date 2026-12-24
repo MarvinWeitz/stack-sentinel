@@ -112,6 +112,47 @@ release notes.
   April 2027, so pipelines copied from the examples got a `node-version`
   warning every week. Change `node-version` (GitHub) or `versionSpec`
   (Azure DevOps) in your copy too.
+- The checks find more of what they missed before:
+  - `npm-audit` reports vulnerabilities in pre-release versions, such as
+    express 5.0.0-beta.1, and reads advisory ranges written with commas. An
+    advisory whose range it still cannot read is reported instead of
+    dropped, with no fixed version named.
+  - The version `npm-audit` names as the fix is checked against the other
+    advisories of the package, so it is no longer a version that is itself
+    vulnerable.
+  - `license` reads common names of the GNU licenses, such as GPL, GPLv3,
+    GPL-3 and AGPLv3, as their SPDX ids, so they no longer pass as fine.
+    "Proprietary" and similar words count as no license. The default deny
+    list also has the older OSL and EUPL versions.
+  - A project with a pnpm, Yarn or Bun lockfile and no `package-lock.json`
+    gets a warning that its packages are not checked for vulnerabilities, and
+    an info that their licenses are not checked, instead of a clean report.
+  - `cf-node-version` finds Node.js apps whose Node.js buildpack is not the
+    first of several, and mta.yaml modules written as flow maps or with more
+    space after the dash.
+  - `ui5-version` reads bootstrap URLs that start with `//` or load
+    `sap-ui-cachebuster/sap-ui-core.js`.
+  - `node-version` reads `FROM node` without a tag, codename tags such as
+    `node:iron-alpine`, tags pinned by digest, and `node-version` in a flow
+    map (`with: { node-version: 20 }`).
+- Fixes and advice are safer:
+  - A Docker image moves to a tag that exists: `node:20-buster-slim` becomes
+    `node:24-slim`, not `node:24-buster-slim`. An image pinned by digest, or
+    with no version in its tag, is not changed automatically.
+  - An override that allows less than the packages asking for it, such as an
+    exact version, may hold a package back on purpose. It is still reported,
+    but no longer removed by the `npm-overrides` fix.
+  - In a project deployed to Cloud Foundry, `.nvmrc`, pipelines, images and
+    `engines.node` move to the newest Node.js line the buildpack ships, not
+    to a newer one, so local builds and the deployed app stay on one line.
+  - `minReleaseAgeDays` also holds back a new Node.js line until it has been
+    in long-term support that many days.
+  - A UI5 version newer than every version in SAP's overview, such as a
+    future 2.x, is no longer told to move back to 1.x.
+  - The UI5 warnings "will be removed from the CDN" and "not a long-term
+    maintenance version" now say what to move to.
+  - A Node.js range in a pipeline or version file is no longer told to
+    change `engines.node`.
 
 ## 0.5.0 - 2026-11-25
 
