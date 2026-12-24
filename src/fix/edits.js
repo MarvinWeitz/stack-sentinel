@@ -1,5 +1,5 @@
 import { versionsFromCi, versionsFromDockerfile } from '../checks/node.js';
-import { frameworkVersionLine, previewVersionLine } from '../checks/ui5.js';
+import { BOOTSTRAP_PATH, BOOTSTRAP_SCHEME, frameworkVersionLine, previewVersionLine } from '../checks/ui5.js';
 
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -26,7 +26,8 @@ export function applyFix(text, finding) {
     case 'node-engines-missing': return enginesMissing(text, fix.to);
     case 'node-version-file': return versionFile(text, version, fix.to);
     case 'node-ci': return onLines(text, versionsFromCi(text).find((v) => v.value === version), version, fix.to);
-    case 'node-container': return onLines(text, versionsFromDockerfile(text).find((v) => v.value === version && v.suffix === (fix.suffix ?? '')), version, fix.to, /(node:)/);
+    case 'node-container': return onLines(text, versionsFromDockerfile(text).find((v) => v.value === version && v.suffix === (fix.suffix ?? '') && !v.implicit && !v.digest),
+      `${version}${fix.suffix ?? ''}`, `${fix.to}${fix.toSuffix ?? fix.suffix ?? ''}`, /(node:)/);
     default: return { skipped: `unknown fix "${fix.kind}"` };
   }
 }
@@ -42,7 +43,7 @@ function yamlLine(text, locate, from, to) {
 
 /** Points bootstrap URLs on `host` at version `to`; `from` null means URLs without a version. */
 function bootstrap(text, host, from, to) {
-  const re = new RegExp(`(https?://${escapeRe(host)}/)${from ? `${escapeRe(from)}/` : ''}(resources/sap-ui-core\\.js)`, 'g');
+  const re = new RegExp(`(${BOOTSTRAP_SCHEME}${escapeRe(host)}/)${from ? `${escapeRe(from)}/` : ''}(${BOOTSTRAP_PATH})`, 'g');
   if (!re.test(text)) return { skipped: `no bootstrap URL for ${from ?? 'the latest version'} on ${host}` };
   return { text: text.replace(re, `$1${to}/$2`) };
 }

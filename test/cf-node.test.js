@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluate, nodeModules, parseBuildpackManifest, readList } from '../src/checks/cf-node.js';
+import { buildpacksOf, evaluate, nodeModules, parseBuildpackManifest, readList } from '../src/checks/cf-node.js';
 import { scan } from '../src/cli.js';
 
 const fixture = (p) => fileURLToPath(new URL(`./fixtures/${p}`, import.meta.url));
@@ -35,6 +35,24 @@ test('finds the Node.js modules of an mta.yaml and the apps of a manifest.yml', 
   const apps = nodeModules(await readFile(fixture('cf-app/tools/manifest.yml'), 'utf8'), types);
   assert.deepEqual(apps.map((a) => [a.name, a.path, a.exact]), [['demo-api', 'api', false], ['demo-static', 'missing', true]]);
   assert.deepEqual(nodeModules('applications:\n  - name: py\n    buildpacks:\n      - python_buildpack\n', types), []);
+});
+
+test('an app with several buildpacks counts as Node.js when any of them is the Node.js one', () => {
+  const app = (buildpacks) => `applications:\n  - name: api\n    path: api\n${buildpacks}`;
+  for (const text of [
+    '    buildpacks:\n      - https://github.com/cloudfoundry/apt-buildpack\n      - nodejs_buildpack\n',
+    '    buildpacks:\n    - apt_buildpack\n    - nodejs_buildpack\n',
+    '    buildpacks: [apt_buildpack, nodejs_buildpack]\n',
+    '    buildpack: nodejs_buildpack\n',
+  ]) assert.deepEqual(nodeModules(app(text), types).map((a) => [a.name, a.exact]), [['api', false]], text);
+  assert.deepEqual(nodeModules(app('    buildpacks:\n      - nodejs_buildpack\n      - python_buildpack\n'), types).length, 1);
+  assert.deepEqual(nodeModules(app('    buildpacks:\n      - python_buildpack\n'), types), []);
+  assert.deepEqual(buildpacksOf('buildpacks:\n  - a # first\n  - "b"\nmemory: 1G\n'), ['a', 'b']);
+});
+
+test('mta.yaml modules written as flow maps or with a wider gap after the dash are read', () => {
+  const yaml = 'modules:\n  - { name: srv, type: nodejs, path: gen/srv }\n  -   name: router\n      type: approuter.nodejs\n      path: router\n';
+  assert.deepEqual(nodeModules(yaml, types).map((m) => [m.name, m.path]), [['srv', 'gen/srv'], ['router', 'router']]);
 });
 
 test('error when the range matches nothing the buildpack ships', () => {

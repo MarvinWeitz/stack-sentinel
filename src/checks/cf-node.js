@@ -12,12 +12,25 @@ const indentOf = (line) => line.length - line.trimStart().length;
 const scalar = (text) => text.replace(/\s+#.*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2');
 const isNoise = (line) => line.trim() === '' || line.trim().startsWith('#') || line.trim() === '---';
 
+/** The scalar pairs of a one-line flow map, "{ name: a, type: x }"; null when the text is not one. */
+function flowMap(text) {
+  const m = /^\{(.*)\}\s*(#.*)?$/.exec(text.trim());
+  if (!m) return null;
+  const fields = {};
+  for (const part of m[1].split(',')) {
+    const pair = /^\s*([\w.-]+):\s*(.*)$/.exec(part);
+    if (pair && scalar(pair[2]) !== '' && !/^[[{]/.test(pair[2].trim())) fields[pair[1]] = scalar(pair[2]);
+  }
+  return fields;
+}
+
 /**
  * Reads the list of maps under a top-level key:
  *   key:
  *     - name: a        ->  [{ indent, fields: { name: 'a', type: 'x' }, text: '<all lines of the item>' }]
  *       type: x
  * Only the item's own scalar keys go into `fields`; nested content stays available in `text`.
+ * An item can also be a one-line flow map, "- { name: a, type: x }".
  */
 export function readList(yaml, key) {
   const lines = yaml.split(/\r?\n/);
@@ -37,10 +50,12 @@ export function readList(yaml, key) {
     }
     if (indent < listIndent || (indent === listIndent && !dash)) break; // next top-level key
     if (dash && indent === listIndent) {
-      current = { fields: {}, text: '', keyIndent: indent + 2 };
+      // the item's keys line up with the text after the dash, however wide the gap
+      current = { fields: {}, text: '', keyIndent: line.length - dash[2].length };
       items.push(current);
       const first = /^([\w.-]+):\s*(.*)$/.exec(dash[2]);
       if (first && scalar(first[2]) !== '') current.fields[first[1]] = scalar(first[2]);
+      else Object.assign(current.fields, flowMap(dash[2]) ?? {});
     } else if (current) {
       const pair = /^\s*([\w.-]+):\s*(.*)$/.exec(line);
       if (pair && indent === current.keyIndent && scalar(pair[2]) !== '') current.fields[pair[1]] = scalar(pair[2]);
@@ -98,15 +113,41 @@ async function packageFor(root, descriptorDir, modulePath, exact = false) {
   }
 }
 
+/**
+ * Every buildpack an item names: "buildpack: x", "buildpacks: [x, y]" or a list below
+ * "buildpacks:". Cloud Foundry runs the last one as the app's, and the others before it.
+ */
+export function buildpacksOf(text) {
+  const lines = text.split('\n');
+  const out = [];
+  lines.forEach((line, i) => {
+    const m = /^(\s*)(?:-\s+)?buildpacks?:\s*(.*)$/.exec(line);
+    if (!m) return;
+    const value = m[2].replace(/\s+#.*$/, '').trim();
+    if (/^\[.*\]$/.test(value)) out.push(...value.slice(1, -1).split(',').map(scalar).filter(Boolean));
+    else if (value) out.push(scalar(value));
+    else {
+      const depth = indentOf(line);
+      for (const next of lines.slice(i + 1)) {
+        if (isNoise(next)) continue;
+        const item = /^(\s*)-\s+(.*)$/.exec(next);
+        if (!item || (indentOf(next) < depth) || (indentOf(next) === depth && !item)) break;
+        out.push(scalar(item[2]));
+      }
+    }
+  });
+  return out;
+}
+
 /** Node.js modules of an mta.yaml / applications of a Cloud Foundry manifest.yml. */
 export function nodeModules(yaml, nodeTypes) {
-  const usesNodeBuildpack = (item) => /buildpacks?:\s*(?:\n\s*-\s*)?\S*nodejs/.test(item.text);
+  const usesNodeBuildpack = (item) => buildpacksOf(item.text).some((b) => /nodejs/i.test(b));
   const mta = readList(yaml, 'modules')
     .filter((m) => m.fields.path && (nodeTypes.includes(m.fields.type) || usesNodeBuildpack(m)))
     .map((m) => ({ name: m.fields.name, path: m.fields.path, source: 'mta' }));
   const apps = readList(yaml, 'applications')
     // without an explicit buildpack Cloud Foundry detects it; a package.json decides that later
-    .filter((a) => usesNodeBuildpack(a) || !/buildpacks?:/.test(a.text))
+    .filter((a) => usesNodeBuildpack(a) || buildpacksOf(a.text).length === 0)
     .map((a) => ({ name: a.fields.name, path: a.fields.path ?? '.', source: 'cf-manifest', exact: !usesNodeBuildpack(a) }));
   return [...mta, ...apps];
 }

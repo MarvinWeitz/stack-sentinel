@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluate, indexSchedule, parseRange, parseVersionFile, recommendLine } from '../src/checks/node.js';
+import { evaluate, formatVersion, indexSchedule, parseRange, parseVersionFile, recommendLine, satisfies, toVersion, versionsFromCi, versionsFromDockerfile } from '../src/checks/node.js';
 import { scan } from '../src/cli.js';
+import { applyFix } from '../src/fix/edits.js';
 
 const fixture = (p) => fileURLToPath(new URL(`./fixtures/${p}`, import.meta.url));
 const schedule = JSON.parse(await readFile(fixture('node-schedule.json'), 'utf8'));
@@ -135,4 +138,69 @@ test('actions say what to change in the place the version was found', () => {
   const file = evaluate({ source: 'version-file', file: '.nvmrc', ...parseVersionFile('20') }, lines, policy);
   assert.equal(file[0].action, 'Change it to "24"');
   assert.equal(range('24.x')[0].action, undefined); // nothing to change
+});
+
+test('pre-release versions sort before their release, and commas separate comparators', () => {
+  const allows = (text, version) => satisfies(parseRange(text), toVersion(version));
+  assert.equal(allows('<5.0.0', '5.0.0-beta.1'), true);
+  assert.equal(allows('>=5.0.0-alpha.1 <5.0.0-beta.3', '5.0.0-beta.1'), true);
+  assert.equal(allows('>=5.0.0-alpha.1 <5.0.0-beta.3', '5.0.0-beta.10'), false);
+  assert.equal(allows('>=5.0.0-alpha.1 <5.0.0-beta.3', '5.0.0-alpha'), false);
+  assert.equal(allows('^4.0.0', '5.0.0-beta.1'), false);
+  assert.equal(allows('<=1.2.3', '1.2.4-rc.1'), false);
+  assert.equal(allows('>= 1.0.0, < 2.0.0', '1.5.0'), true);
+  assert.equal(formatVersion(toVersion('5.0.0-beta.1+build.7')), '5.0.0-beta.1');
+  assert.equal(toVersion('5.0'), null);
+});
+
+test('with minReleaseAgeDays, a new line is recommended only once it has been in LTS that long', () => {
+  const later = new Date('2026-11-01T00:00:00Z');
+  assert.equal(recommendLine(lines, later, 0).major, 26);
+  assert.equal(recommendLine(lines, later, 90).major, 24);
+  assert.equal(range('^22', { now: later, minAgeDays: 90 })[0].details.recommended, '24');
+});
+
+test('reads the forms of FROM lines and pipeline steps that set Node.js', () => {
+  const docker = versionsFromDockerfile([
+    'FROM node', 'FROM node:alpine AS a', 'FROM node:hydrogen', 'FROM node:iron-alpine3.20',
+    'FROM node:18@sha256:abc123', 'FROM node@sha256:abc123', 'FROM nodered/node-red:4', 'FROM node:20-buster-slim',
+  ].join('\n'));
+  assert.deepEqual(docker.map((d) => [d.value, d.suffix, d.implicit ?? false, d.digest ?? false]), [
+    ['latest', '', true, false], ['latest', '-alpine', true, false], ['hydrogen', '', false, false], ['iron', '-alpine3.20', false, false],
+    ['18', '', false, true], ['20', '-buster-slim', false, false],
+  ]);
+  const ci = versionsFromCi('steps:\n  - uses: actions/setup-node@v4\n    with: { node-version: 18, cache: npm }\n  - uses: other@v1\n    with: { node-version: 16 }\n');
+  assert.deepEqual(ci, [{ value: '18', lines: [2] }]);
+});
+
+test('images move to a tag that exists, and digest pins or tags without a version get no automatic change', async () => {
+  const image = (text, extra = {}) => evaluate({ source: 'container', file: 'Dockerfile', ...parseVersionFile(text), ...extra }, lines, policy);
+  const [buster] = image('20', { suffix: '-buster-slim' });
+  assert.equal(buster.action, 'Use the node:24-slim image (images of newer Node.js lines are not built on buster, so the tag leaves it out)');
+  assert.deepEqual(buster.fix, { kind: 'node-container', to: '24', suffix: '-buster-slim', toSuffix: '-slim' });
+  assert.deepEqual(image('20', { suffix: '-alpine3.18' })[0].fix.toSuffix, '-alpine');
+  assert.deepEqual(image('20', { suffix: '-alpine' })[0].fix, { kind: 'node-container', to: '24', suffix: '-alpine' });
+  const [pinned] = image('18', { digest: true });
+  assert.equal(pinned.action, 'Use the node:24 image, pinned by its new digest');
+  assert.equal(pinned.fix, undefined);
+  const changed = applyFix('FROM node:20-buster-slim AS build\nFROM node:20-buster-slim\n', { version: '20', fix: buster.fix });
+  assert.equal(changed.text, 'FROM node:24-slim AS build\nFROM node:24-slim\n');
+
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-docker-'));
+  try {
+    await writeFile(join(root, 'Dockerfile'), 'FROM node\nFROM node:hydrogen\n');
+    const report = await scan({ root, now, config: { checks: ['node-version'], node: { feed: fixture('node-schedule.json') } } });
+    assert.deepEqual(report.findings.map((f) => [f.version, f.severity, f.fix?.to ?? null]), [
+      ['hydrogen', 'error', '24'], ['node', 'warn', null],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a range outside package.json is raised where it is set', () => {
+  const [ci] = evaluate({ source: 'ci', file: 'ci.yml', text: '>=18', spec: { kind: 'range', intervals: parseRange('>=18') } }, lines, policy);
+  assert.equal(ci.action, 'Raise the lowest version the pipeline allows to 22');
+  const [file] = evaluate({ source: 'version-file', file: '.nvmrc', text: '>=18', spec: { kind: 'range', intervals: parseRange('>=18') } }, lines, policy);
+  assert.equal(file.action, 'Raise the lowest version the version file allows to 22');
 });

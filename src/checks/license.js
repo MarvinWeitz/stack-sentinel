@@ -27,6 +27,23 @@ export function licensedPackages(lock) {
 /** "GPL-3.0-or-later" -> "gpl-3.0", "Apache-2.0" -> "apache-2.0": what lists are compared on. */
 const base = (id) => id.toLowerCase().replace(/(-only|-or-later|\+)$/, '');
 
+// The versions of the GNU licenses, for a name that gives none ("GPL").
+const FAMILY = { gpl: ['GPL-1.0', 'GPL-2.0', 'GPL-3.0'], lgpl: ['LGPL-2.0', 'LGPL-2.1', 'LGPL-3.0'], agpl: ['AGPL-1.0', 'AGPL-3.0'] };
+
+/**
+ * The SPDX ids a license id stands for. Packages often name the GNU licenses in other ways:
+ * "GPLv3", "GPL-3", "GPLv2+", "LGPLv2.1"; those are read as the SPDX id, and "GPL" without
+ * a version as every version of it. Returns { ids, label }, label being how the id is shown.
+ */
+export function canonical(id) {
+  const m = /^(a|l)?gpl[-_]?v?(?:(\d)(?:\.(\d))?)?(\+|-or-later|-only)?$/i.exec(id);
+  if (!m || /^(a|l)?gpl-\d\.\d/i.test(id)) return { ids: [id], label: id };
+  const family = `${(m[1] ?? '').toLowerCase()}gpl`;
+  if (!m[2]) return { ids: FAMILY[family], label: `${id} (any version)` };
+  const spdx = `${family.toUpperCase()}-${m[2]}.${m[3] ?? '0'}${m[4] && m[4] !== '-only' ? '-or-later' : ''}`;
+  return { ids: [spdx], label: `${id} (${spdx})` };
+}
+
 /**
  * Parses an SPDX license expression ("MIT", "(MIT OR Apache-2.0)", "GPL-2.0-only WITH
  * Classpath-exception-2.0", "MIT AND Zlib") into a tree: { id } | { op: 'and' | 'or', left, right }.
@@ -43,7 +60,8 @@ export function parseExpression(text) {
       if (tokens[i++] !== ')') throw new Error('unbalanced');
       return inner;
     }
-    if (!t || !id.test(t) || /^(and|or|with)$/i.test(t) || /^(unlicensed|see)$/i.test(t)) throw new Error('not an id');
+    // words that stand for no license anybody may use, or point elsewhere
+    if (!t || !id.test(t) || /^(and|or|with)$/i.test(t) || /^(unlicensed|see|proprietary|commercial|custom|private|none|unknown|other)$/i.test(t)) throw new Error('not an id');
     const node = { id: t };
     if (/^with$/i.test(tokens[i] ?? '')) i += 2; // an exception widens what is allowed, never narrows it
     return node;
@@ -83,8 +101,11 @@ export function judge(tree, { allow, deny }) {
   const denied = new Set(deny.map(base));
   const walk = (node) => {
     if (node.id) {
-      const verdict = denied.has(base(node.id)) ? 'denied' : allowed.size && !allowed.has(base(node.id)) ? 'not-allowed' : 'ok';
-      return { verdict, ids: [node.id] };
+      // a name without a version counts as the worst of its versions
+      const { ids, label } = canonical(node.id);
+      const one = (id) => (denied.has(base(id)) ? 'denied' : allowed.size && !allowed.has(base(id)) && !allowed.has(base(node.id)) ? 'not-allowed' : 'ok');
+      const verdict = ids.map(one).reduce((a, b) => (RANK[b] > RANK[a] ? b : a));
+      return { verdict, ids: [label] };
     }
     const [a, b] = [walk(node.left), walk(node.right)];
     if (node.op === 'or') return RANK[a.verdict] <= RANK[b.verdict] ? a : b;
