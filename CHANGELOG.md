@@ -10,6 +10,8 @@ release notes.
 
 ## Unreleased
 
+- Release notes cut short inside a code block no longer turn the rest of
+  the fix pull request into code.
 - A file that is not UTF-8 text, such as an HTML page saved as Latin-1, is
   left as it is and the output says why. Before, fixing its UI5 version
   damaged its umlauts.

@@ -18,8 +18,20 @@ const MAX_BODY = 1500;
  * redirect.github.com, which GitHub does not count as a reference (Dependabot does the same).
  */
 export function quote(text, max = MAX_BODY) {
-  const cut = text.length > max ? `${text.slice(0, max).replace(/\s+\S*$/, '')} …` : text;
-  return unmention(cut.replace(/https?:\/\/github\.com\//g, 'https://redirect.github.com/'));
+  return unmention(cutAt(text, max).replace(/https?:\/\/github\.com\//g, 'https://redirect.github.com/'));
+}
+
+/**
+ * `text` cut to about `max` characters at a word. A cut inside a code block or an HTML
+ * comment closes it, as the rest of the pull request would otherwise be part of it.
+ */
+function cutAt(text, max) {
+  if (text.length <= max) return text;
+  let cut = `${text.slice(0, max).replace(/\s+\S*$/, '')} …`;
+  const fences = cut.match(/^ {0,3}(```|~~~)/gm) ?? [];
+  if (fences.length % 2) cut += `\n${fences.at(-1).trim()}`;
+  if ((cut.match(/<!--/g) ?? []).length > (cut.match(/-->/g) ?? []).length) cut += ' -->';
+  return cut;
 }
 
 /**
