@@ -72,6 +72,30 @@ test('GitHub: one labelled issue, created once and then kept up to date', async 
   assert.match(seen.at(-1)[2].body, /Scanned on 2026-11-06/);
 });
 
+test('the dashboard\'s Markdown notifies no one that an advisory title mentions', () => {
+  const md = toMarkdown([{ type: 'table', head: ['Finding'], rows: [['x has 1 advisory: thanks @octocat (#42)']] }, { type: 'list', items: ['@someone'] }]);
+  assert.match(md, /thanks @\u200boctocat \(#\u200b42\)/);
+  assert.match(md, /- @\u200bsomeone/);
+});
+
+test('GitHub: the scans of two folders of one repository keep a dashboard each', async () => {
+  let issues = [{ number: 1, title: 'old', body: `x\n${DASHBOARD_MARKER}`, html_url: 'https://gh/issues/1' }];
+  const { impl, seen } = fakeFetch([
+    ['GET', /\/issues\?state=open&labels=stack-sentinel/, () => issues],
+    ['POST', /\/repos\/o\/r\/issues$/, { number: 2, html_url: 'https://gh/issues/2' }],
+    ['PATCH', /\/issues\/1$/, {}],
+  ]);
+  const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
+  const settings = (folder) => ({ title: 'stack-sentinel: {project}', label: 'stack-sentinel', folder });
+  // the dashboard from before the folder line is taken over by the first scan that runs
+  assert.deepEqual(await updateDashboard(report, gh, settings('apps/a')), { action: 'updated', url: 'https://gh/issues/1' });
+  const bodyA = seen.at(-1)[2].body;
+  assert.match(bodyA, /<!-- stack-sentinel-folder: apps\/a -->$/);
+  issues = [{ ...issues[0], body: bodyA }];
+  assert.deepEqual(await updateDashboard(report, gh, settings('apps/b')), { action: 'created', url: 'https://gh/issues/2' });
+  assert.match(seen.at(-1)[2].body, /<!-- stack-sentinel-folder: apps\/b -->$/);
+});
+
 test('GitHub: a token without "issues: write" gets told so', async () => {
   const { impl } = fakeFetch([['GET', /\/issues\?/, []], ['POST', /\/issues$/, { message: 'Resource not accessible by integration' }, 403]]);
   const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });

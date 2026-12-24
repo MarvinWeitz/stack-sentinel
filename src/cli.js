@@ -2,15 +2,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checks, selectChecks } from './checks/index.js';
+import { alignWithBuildpack } from './checks/node.js';
 import { updateDashboard } from './dashboard.js';
 import { DAY } from './feed.js';
-import { listFiles } from './files.js';
+import { checkFolder, listFiles } from './files.js';
 import { advisoryFilter, applyIgnores, parseIgnoreRules } from './ignore.js';
-import { applyFixes, detectProvider, openPullRequests } from './fix/index.js';
+import { applyFixes, detectProvider, folderInRepository, openPullRequests } from './fix/index.js';
 import { notify, sendHeartbeat } from './notifiers/webhook.js';
 import { detectPipeline } from './pipeline.js';
 import { describeFiles, groupFindings, recommendations } from './report.js';
-import { SETTINGS, describeSettings, envName, isSet, resolveSettings } from './settings.js';
+import { SETTINGS, describeSettings, envName, isSet, resolveSettings, unknownConfigKeys, unknownEnvNames } from './settings.js';
 import { atLeast, rank, worst } from './severity.js';
 
 const DEFAULT_CONFIG_FILE = 'sentinel.config.json';
@@ -38,24 +39,70 @@ Every setting can also be set by environment variable or config file, including
 ones without a flag. Run --show-config to see them all.
 `;
 
+/**
+ * An address as it may be shown in logs, reports and cards: without a user name, password,
+ * query or fragment, which can carry an access signature or token. Paths are kept as they are.
+ */
+export function displayLocation(location) {
+  if (typeof location !== 'string' || !/^https?:\/\//i.test(location)) return location;
+  try {
+    const url = new URL(location);
+    const hidden = url.username || url.password || url.search || url.hash;
+    return `${url.origin}${url.pathname}${hidden ? ' (rest of the address hidden)' : ''}`;
+  } catch {
+    return location.replace(/[?#].*$/, '…');
+  }
+}
+
+// Answers worth trying again: rate limits and gateways that could not reach the server.
+const RETRY_STATUS = new Set([429, 502, 503, 504]);
+export const RETRY_DELAYS_MS = [2000, 5000];
+
+/**
+ * fetch() with a timeout, and two more attempts after a failed connection or an answer that
+ * says "try again later". A timeout is not tried again, so a server that hangs does not
+ * triple the run time. Errors name the address (without its query) and the reason.
+ */
+export async function fetchWithRetry(url, init, { timeoutSeconds, delays = RETRY_DELAYS_MS, fetchImpl = fetch } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutSeconds * 1000) });
+    } catch (err) {
+      if (err.name !== 'TimeoutError' && attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      const why = err.name === 'TimeoutError' ? `no answer within ${timeoutSeconds} seconds` : err.cause?.code ?? err.cause?.message ?? err.message;
+      throw new Error(`Cannot reach ${displayLocation(url)}: ${why}${proxyHint()}`);
+    }
+    if (res.ok) return res;
+    if (RETRY_STATUS.has(res.status) && attempt < delays.length) {
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, delays[attempt]));
+      continue;
+    }
+    throw new Error(`HTTP ${res.status} from ${displayLocation(url)}`);
+  }
+}
+
+/** Node.js ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY is set; say so where it matters. */
+export function proxyHint(env = process.env) {
+  const proxy = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].find((n) => env[n]);
+  return proxy && !env.NODE_USE_ENV_PROXY
+    ? ` (${proxy} is set, but Node.js only uses it when NODE_USE_ENV_PROXY=1 is set too)`
+    : '';
+}
+
 function makeFetch(timeoutSeconds, accept, read) {
-  return async (url) => {
-    const res = await fetch(url, { headers: { accept }, signal: AbortSignal.timeout(timeoutSeconds * 1000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-    return read(res);
-  };
+  return async (url) => read(await fetchWithRetry(url, { headers: { accept } }, { timeoutSeconds }));
 }
 export const makeFetchJson = (timeoutSeconds) => makeFetch(timeoutSeconds, 'application/json', (res) => res.json());
 export const makeFetchText = (timeoutSeconds) => makeFetch(timeoutSeconds, 'text/plain, */*', (res) => res.text());
+// Used for npm's bulk advisory lookup, which changes nothing, so it can be sent again.
 export const makePostJson = (timeoutSeconds) => async (url, body) => {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { accept: 'application/json', 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutSeconds * 1000),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-  return res.json();
+  const init = { method: 'POST', headers: { accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify(body) };
+  return (await fetchWithRetry(url, init, { timeoutSeconds })).json();
 };
 
 /**
@@ -65,9 +112,7 @@ export const makePostJson = (timeoutSeconds) => async (url, body) => {
  */
 export const makeNotesFetch = (timeoutSeconds, githubToken) => async (url) => {
   const auth = githubToken && url.startsWith('https://api.github.com/') ? { authorization: `Bearer ${githubToken}` } : {};
-  const res = await fetch(url, { headers: { accept: 'application/json', ...auth }, signal: AbortSignal.timeout(timeoutSeconds * 1000) });
-  if (!res.ok) throw new Error(`HTTP ${res.status} from ${url}`);
-  return res.json();
+  return (await fetchWithRetry(url, { headers: { accept: 'application/json', ...auth } }, { timeoutSeconds })).json();
 };
 
 async function loadConfig(root, explicit) {
@@ -92,10 +137,10 @@ async function loadSharedConfig(location, baseDir, timeoutSeconds) {
       ? await makeFetchJson(timeoutSeconds)(location)
       : JSON.parse(await readFile(resolve(baseDir, location), 'utf8'));
   } catch (err) {
-    throw new Error(`Cannot read the shared config ${location}: ${err.message}`);
+    throw new Error(`Cannot read the shared config ${displayLocation(location)}: ${err.message}`);
   }
   if (!shared || typeof shared !== 'object' || Array.isArray(shared)) {
-    throw new Error(`The shared config ${location} is not a JSON object.`);
+    throw new Error(`The shared config ${displayLocation(location)} is not a JSON object.`);
   }
   return shared;
 }
@@ -123,6 +168,7 @@ export async function scan({ root, config = {}, settings = resolveSettings({ con
       findings.push({ check: check.id, severity: 'error', source: 'check', message: `Check failed to run: ${err.message}` });
     }
   }
+  alignWithBuildpack(findings);
   const run = selection.selected.map((c) => c.id);
   const failed = new Set(findings.filter((f) => f.source === 'check').map((f) => f.check));
   const { findings: kept, ignored, notes } = applyIgnores(findings, rules, { ran: run, failed });
@@ -148,7 +194,8 @@ function printText(report) {
   console.log(`  checks run: ${report.checks.run.join(', ')}${report.checks.skipped.length ? ` · skipped: ${report.checks.skipped.join(', ')}` : ''}`);
   if (report.sharedConfig) console.log(`  shared config: ${report.sharedConfig}`);
   if (report.links?.run) console.log(`  run: ${report.links.run}`);
-  if (report.findings.length === 0) console.log('  No supported stack files found; nothing was checked.');
+  if (report.findings.length === 0 && report.ignored?.length) console.log('  Every finding is ignored by a rule in the config file.');
+  else if (report.findings.length === 0) console.log('  No supported stack files found; nothing was checked.');
   for (const g of groupFindings(report.findings)) {
     console.log(`  [${g.severity.padEnd(5)}] ${g.message}${g.files.length ? `  (${describeFiles(g.files)})` : ''}`);
     if (g.action) console.log(`          → ${g.action}`);
@@ -198,6 +245,7 @@ export async function main(argv, env = process.env) {
   }
 
   const root = resolve(positionals[0] ?? '.');
+  await checkFolder(root);
   const { file: configFile, config } = await loadConfig(root, cli.config ?? (env.SENTINEL_CONFIG || undefined));
 
   // Where the shared config is: flag, then environment, then "sharedConfig" in the project's config.
@@ -212,11 +260,23 @@ export async function main(argv, env = process.env) {
     shared = await loadSharedConfig(sharedLocation, baseDir, timeoutSeconds);
   }
 
+  // A misspelled key or variable would otherwise leave the default running without a word.
+  // Variables can come from a whole organization, and a shared config serves projects on
+  // older releases too, which may not know a newer setting: those only get a warning.
+  for (const m of unknownEnvNames(env)) console.error(`stack-sentinel: ${m}`);
+  for (const m of unknownConfigKeys(shared)) console.error(`stack-sentinel: shared config: ${m}`);
+  const unknown = unknownConfigKeys(config);
+  const credentials = unknown.filter((m) => m.includes('is not read from a config file'));
+  for (const m of credentials) console.error(`stack-sentinel: ${configFile}: ${m}`);
+  const typos = unknown.filter((m) => !credentials.includes(m));
+  if (typos.length && cli['show-config']) for (const m of typos) console.error(`stack-sentinel: ${configFile}: ${m}`);
+  else if (typos.length) throw new Error(`${configFile}: ${typos.join(' ')} Run --show-config to see every setting.`);
+
   const resolved = resolveSettings({ cli, env, config, shared });
   const settings = resolved.values;
 
   if (cli['show-config']) {
-    console.log(`Shared config: ${sharedLocation ?? '(none)'}`);
+    console.log(`Shared config: ${sharedLocation === undefined ? '(none)' : displayLocation(sharedLocation)}`);
     console.log(describeSettings(resolved).join('\n'));
     console.log(`\nEnvironment variables: ${SETTINGS.map(envName).join(', ')}`);
     return 0;
@@ -225,7 +285,7 @@ export async function main(argv, env = process.env) {
   const report = await scan({ root, settings });
   // Where this report came from: which shared config applied, and links back to the run.
   const pipeline = detectPipeline(env);
-  if (sharedLocation !== undefined) report.sharedConfig = sharedLocation;
+  if (sharedLocation !== undefined) report.sharedConfig = displayLocation(sharedLocation);
   const links = { run: settings.runUrl ?? pipeline.runUrl, repository: settings.repositoryUrl ?? pipeline.repositoryUrl };
   if (links.run || links.repository) report.links = Object.fromEntries(Object.entries(links).filter(([, v]) => v));
 
@@ -257,7 +317,7 @@ export async function main(argv, env = process.env) {
   let dashboardError;
   if (settings.dashboard.enabled) {
     try {
-      report.dashboard = await updateDashboard(report, platform(), settings.dashboard);
+      report.dashboard = await updateDashboard(report, platform(), { ...settings.dashboard, folder: folderInRepository(root) });
     } catch (err) {
       dashboardError = err;
       report.dashboardError = err.message;
@@ -285,8 +345,11 @@ export async function main(argv, env = process.env) {
   }
 
   // Sent last, and only when everything before it worked: a missing heartbeat then means
-  // the run did not happen, did not finish, or could not deliver its report.
-  if (settings.heartbeat) {
+  // the run did not happen, did not finish, could not deliver its report, or could not
+  // open its fix pull requests or update the dashboard.
+  if (settings.heartbeat && (fixError || dashboardError)) {
+    console.error('stack-sentinel: no heartbeat sent, because the run failed (see below).');
+  } else if (settings.heartbeat) {
     await sendHeartbeat(report, { url: settings.heartbeat, method: settings.heartbeatMethod, timeoutSeconds: settings.timeoutSeconds });
     console.error('stack-sentinel: heartbeat sent.');
   }

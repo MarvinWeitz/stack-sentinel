@@ -5,19 +5,19 @@ import { azureProvider } from './azure.js';
 import { githubProvider } from './github.js';
 import { releaseNotes } from './notes.js';
 import { refreshLockfiles } from './npm.js';
-import { GROUPS, applyGroup, describe, onlyPatches, planFixes, pullRequestBody, readMarker } from './plan.js';
+import { GROUPS, applyGroup, belongsTo, closedByTool, decodeText, describe, fitBody, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
 
 /** Changes the files in the scanned folder itself. Returns [{ group, files, skipped }]. */
 export async function applyFixes(report, root, { fixOn, only, runNpm, before }) {
   const results = [];
-  const read = (file) => readFile(join(root, file), 'utf8').catch(() => null);
+  const read = (file) => readFile(join(root, file)).then(decodeText, () => null);
   for (let group of planFixes(report.findings, { fixOn, only })) {
     let { files, applied, skipped } = await applyGroup(group, read);
     const notes = skipped.map((s) => `${s.change.file}: ${s.reason}`);
     if (group.lockfile && applied.length) {
-      const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before });
+      const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before, ignored: ignoredPackages(report) });
       files = refreshed.files;
-      notes.push(...refreshed.skipped.map((s) => `${s.file}: ${s.reason}`),
+      notes.push(...refreshed.skipped.map((s) => `${s.file}: ${s.reason}`), ...refreshed.alsoMoved.map((m) => `${m.file}: ${alsoMovedText(m)}`),
         ...refreshed.unfixed.filter((c) => c.finding.fix.kind === 'npm-audit').map((c) => `${c.file}: npm did not move ${c.finding.fix.name} to ${c.finding.fix.to}${heldBack(before)}`));
       const moved = applied.filter((c) => !refreshed.unfixed.includes(c));
       if (moved.length) group = { ...group, title: describe(group.id, moved).title };
@@ -35,6 +35,9 @@ function repositoryRoot(root) {
     if (dirname(dir) === dir) return root;
   }
 }
+
+/** The scanned folder as a path in the repository ("" for its top), with "/" separators. */
+export const folderInRepository = (root) => relative(repositoryRoot(root), root).split(sep).filter(Boolean).join('/');
 
 /**
  * The platform to open pull requests on, from the variables the pipeline sets. The token is
@@ -60,6 +63,11 @@ export function detectProvider(env, { token, timeoutSeconds, workItemType }) {
   throw new Error('Fix pull requests and the dashboard work on GitHub Actions and Azure DevOps only. Use --fix apply (SENTINEL_FIX_MODE=apply) to change the files instead.');
 }
 
+/** The npm packages whose vulnerabilities an ignore rule covers: they are not moved on purpose. */
+const ignoredPackages = (report) => [...new Set((report.ignored ?? []).filter((f) => f.check === 'npm-audit')
+  .map((f) => f.details?.package ?? f.fix?.name).filter(Boolean))];
+const alsoMovedText = (m) => `npm also moved ${m.name} (${m.from} → ${m.to}), which an ignore rule covers, because a package this changes needs it`;
+
 /** Why npm may not have moved a package, when releases after `before` were left out. */
 const heldBack = (before) => (before ? ` (only releases published before ${before.toISOString().slice(0, 10)} were used: minReleaseAgeDays)` : '');
 
@@ -67,8 +75,21 @@ const STALE = 'stack-sentinel no longer finds anything to change here, so this p
 const WORKFLOWS = 'GitHub lets only a token with the "Workflows" permission change files in .github/workflows, and GITHUB_TOKEN cannot have it. '
   + 'To have them changed too, set SENTINEL_FIX_TOKEN to a token with "Contents", "Pull requests" and "Workflows" write access.';
 
+const AUTO_MERGE_ON = 'Auto-merge is on: this pull request is merged once its required checks pass (fix.autoMerge).';
+const KEPT_REASON = 'its branch has commits from someone else, so it is left as it is';
+const KEPT = '**stack-sentinel no longer updates this pull request**, because its branch has commits from someone else. '
+  + 'Merge or close it as it is. To have stack-sentinel take it over again, remove those commits from the branch.';
+
+/** `body` with `note` added before its hidden marker lines. */
+function withNote(body, note) {
+  const lines = body.split('\n');
+  const at = lines.lastIndexOf('---') >= 0 ? lines.lastIndexOf('---') : lines.findIndex((l) => l.startsWith('<!-- stack-sentinel-'));
+  if (at < 0) return `${body}\n\n${note}`;
+  return [...lines.slice(0, at), note, '', ...lines.slice(at)].join('\n');
+}
+
 /** Commits one group's changes to its branch and opens or updates its pull request. */
-async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, report, log, autoMerge = 'off', runNpm, before, fetchJson, registry }) {
+async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, folder, report, log, autoMerge = 'off', runNpm, before, fetchJson, registry }) {
   // the edits are made to the default branch as it is now, not to the files the scan saw
   const read = (file) => provider.readFile(baseBranch, file);
   let { files, applied, skipped } = await applyGroup({ ...group, changes: group.changes.map((c) => ({ ...c, file: inRepo(c.file) })) }, read);
@@ -76,8 +97,12 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
   let written;
   const notes = [];
   if (group.lockfile && applied.length) {
-    const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before });
+    const refreshed = await refreshLockfiles({ ...group, changes: applied }, files, read, { run: runNpm, before, ignored: ignoredPackages(report) });
     files = refreshed.files;
+    for (const m of refreshed.alsoMoved) {
+      log(`${m.file}: ${alsoMovedText(m)}`);
+      notes.push(`In \`${m.file}\`, ${alsoMovedText(m)}.`);
+    }
     for (const s of refreshed.skipped) {
       log(`not changed: ${s.file}: ${s.reason}`);
       notes.push(`Not changed: \`${s.file}\`, because ${s.reason}.`);
@@ -91,6 +116,12 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     if (applied.length) group = { ...group, title: describe(group.id, applied).title };
   }
   if (files.size === 0) return { action: 'skipped', more: { reason: 'none of the changes apply to the default branch' } };
+  const wantsMerge = (list) => autoMerge === 'all' || (autoMerge === 'patch' && onlyPatches(list));
+  // auto-merge turned on for a patch is turned off before the branch moves to anything bigger
+  if (open?.body.includes(AUTO_MERGE_ON) && (group.draft || !wantsMerge(applied))) {
+    await provider.disableAutoMerge(open);
+    log(`auto-merge turned off for "${open.title}": it now changes more than patches (fix.autoMerge is "${autoMerge}")`);
+  }
   try {
     written = await provider.writeBranch(branch, baseBranch, files, group.title, { open: Boolean(open) });
   } catch (err) {
@@ -105,11 +136,19 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     notes.push(`Not changed: ${left.map((f) => `\`${f}\``).join(', ')}. ${WORKFLOWS}`);
     written = await provider.writeBranch(branch, baseBranch, files, group.title, { open: Boolean(open) });
   }
-  const merge = autoMerge === 'all' || (autoMerge === 'patch' && onlyPatches(applied));
+  if (written === 'kept') {
+    log(`not changed: ${branch}: ${KEPT_REASON}`);
+    if (!open.body.includes(KEPT)) await provider.updatePullRequest(open, { title: open.title, body: withNote(open.body, KEPT) });
+    return { action: 'kept', title: open.title, more: { reason: KEPT_REASON } };
+  }
+  const merge = wantsMerge(applied);
   // Azure DevOps allows 4000 characters in a description: links only there
-  const changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
-  const body = pullRequestBody(group, applied, report,
-    merge ? [...notes, 'Auto-merge is on: this pull request is merged once its required checks pass (fix.autoMerge).'] : notes, changes);
+  let changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
+  const describeAll = (withNotes) => pullRequestBody(group, applied, report, withNotes, changes, { folder });
+  const max = provider.maxBody ?? Infinity;
+  // release notes are the first to go when the description would be too long; then it is cut
+  if (describeAll(notes).length > max && provider.platform !== 'azure-devops') changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: false });
+  const body = fitBody(describeAll(merge ? [...notes, AUTO_MERGE_ON] : notes), max);
   let pr = open;
   let action = 'created';
   if (open) {
@@ -127,7 +166,7 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     } catch (err) {
       more.autoMerge = false;
       log(`auto-merge not turned on for "${group.title}": ${err.message}`);
-      await provider.updatePullRequest(pr, { title: group.title, body: pullRequestBody(group, applied, report, notes, changes) });
+      await provider.updatePullRequest(pr, { title: group.title, body: fitBody(describeAll(notes), max) });
     }
   }
   return { action, created: !open, title: group.title, more };
@@ -137,16 +176,20 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
  * Opens one pull request per group of fixes, or updates the one an earlier run opened.
  * Nothing is stored between runs: the branch of a group never changes, and the pull
  * requests on those branches are the memory. Returns what happened to each group:
- * [{ group, title, action: 'created' | 'updated' | 'unchanged' | 'closed' | 'skipped', url?, reason? }].
+ * [{ group, title, action: 'created' | 'updated' | 'unchanged' | 'kept' | 'closed' | 'skipped', url?, reason? }].
+ * 'kept' is an open pull request whose branch has someone else's commits: it is left alone.
  */
 export async function openPullRequests(report, root, {
   provider, fixOn, only, branchPrefix, maxPullRequests, autoMerge = 'off', log = () => {}, runNpm, before, fetchJson, registry,
 }) {
-  const prefix = relative(repositoryRoot(root), root).split(sep).filter(Boolean).join('/');
+  const prefix = folderInRepository(root);
   const inRepo = (file) => (prefix ? `${prefix}/${file}` : file);
   const groups = planFixes(report.findings, { fixOn, only });
   const baseBranch = await provider.defaultBranch();
-  const existing = await provider.findPullRequests(branchPrefix);
+  const found = await provider.findPullRequests(branchPrefix, groups.map((g) => `${branchPrefix}${g.id}`));
+  // another scan of the same repository, of another folder, opened these: they are left to it
+  const existing = found.filter((p) => belongsTo(p.body, prefix));
+  const others = found.filter((p) => !belongsTo(p.body, prefix));
   const results = [];
 
   // A pull request whose findings are gone is closed, but only when its check ran cleanly:
@@ -158,16 +201,22 @@ export async function openPullRequests(report, root, {
   for (const pr of existing.filter((p) => p.state === 'open')) {
     const id = pr.branch.slice(branchPrefix.length);
     if (groups.some((g) => g.id === id) || (only && !only.includes(id)) || !checksOf(id) || !ranCleanly(id)) continue;
+    if (readMarker(pr.body)) await provider.updatePullRequest(pr, { title: pr.title, body: closedByTool(pr.body) });
     await provider.closePullRequest(pr, STALE);
     results.push({ group: id, title: pr.title, action: 'closed', url: pr.url });
   }
 
-  let openCount = existing.filter((p) => p.state === 'open' && !results.some((r) => r.url === p.url)).length;
+  let openCount = found.filter((p) => p.state === 'open' && !results.some((r) => r.url === p.url)).length;
   for (const group of groups) {
     const branch = `${branchPrefix}${group.id}`;
     const prs = existing.filter((p) => p.branch === branch);
     const open = prs.find((p) => p.state === 'open');
     const result = (action, more) => results.push({ group: group.id, title: group.title, action, ...(open ? { url: open.url } : {}), ...more });
+    const taken = others.find((p) => p.branch === branch && p.state === 'open');
+    if (taken) {
+      result('skipped', { reason: `${branch} has an open pull request from the scan of ${readFolder(taken.body)}; give each scan its own fix.branchPrefix` });
+      continue;
+    }
     if (!open && prs.some((p) => p.state === 'closed' && readMarker(p.body) === group.signature)) {
       result('skipped', { reason: 'a pull request for these versions was closed without merging' });
       continue;
@@ -178,7 +227,7 @@ export async function openPullRequests(report, root, {
     }
     // one group that fails does not stop the others; the run still ends as a tool failure
     try {
-      const done = await writeGroup(group, { provider, branch, baseBranch, open, inRepo, report, log, autoMerge, runNpm, before, fetchJson, registry });
+      const done = await writeGroup(group, { provider, branch, baseBranch, open, inRepo, folder: prefix, report, log, autoMerge, runNpm, before, fetchJson, registry });
       if (done.created) openCount++;
       result(done.action, { title: done.title ?? group.title, ...done.more });
     } catch (err) {

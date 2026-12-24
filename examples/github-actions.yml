@@ -38,18 +38,28 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - name: Load SENTINEL_ settings from the repository's variables
         env:
+          # GitHub shows a step's environment in the job log, so every repository and
+          # organization variable appears there, not only the SENTINEL_ ones. Variables are
+          # not secret; keep anything private in a secret.
           ALL_VARIABLES: ${{ toJSON(vars) }}
         run: |
           echo "$ALL_VARIABLES" | jq -r '
             to_entries[]
             | select(.key | startswith("SENTINEL_"))
             | select(.key | IN("SENTINEL_SOURCE", "SENTINEL_PATH", "SENTINEL_PROJECT", "SENTINEL_WEBHOOK_URL", "SENTINEL_HEARTBEAT_URL", "SENTINEL_FIX_TOKEN") | not)
-            | select(.value | test("\n") | not)
-            | "\(.key)=\(.value)"' >> "$GITHUB_ENV"
-      - run: npx --yes "$SENTINEL_SOURCE" "$SENTINEL_PATH"
+            | .value |= gsub("^\\s+|\\s+$"; "")
+            | if .value | test("\n") then "::warning::\(.key) is left out, because its value has a line break." else "\(.key)=\(.value)" end' |
+          while IFS= read -r line; do
+            case "$line" in ::warning::*) echo "$line" ;; *) echo "$line" >> "$GITHUB_ENV" ;; esac
+          done
+      # A separate step, so a failed install cannot be mistaken for a finding (both exit with 1).
+      - name: Install stack-sentinel
+        run: npx --yes "$SENTINEL_SOURCE" --version
+      - name: Scan
+        run: npx --yes "$SENTINEL_SOURCE" "$SENTINEL_PATH"
         env:
           SENTINEL_WEBHOOK_URL: ${{ secrets.SENTINEL_WEBHOOK_URL }}
           SENTINEL_HEARTBEAT_URL: ${{ secrets.SENTINEL_HEARTBEAT_URL }}

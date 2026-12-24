@@ -151,8 +151,16 @@ export function evaluate(usage, index, { now, requireLts, warnDays, maintenanceD
   const end = minor ? endOfMaintenance(minor, maintenanceDate) : null;
   // Findings about the release line itself carry what to move to, when there is something newer.
   const rec = recommend(index, { now, maintenanceDate });
-  const useRec = rec && (rec.minor > v.minor || rec.major > v.major);
+  const useRec = rec && (rec.major > v.major || (rec.major === v.major && rec.minor > v.minor));
   const recDetails = useRec ? { recommended: rec.key } : {};
+
+  // a version newer than every line SAP lists (a new major) is not moved back to an older one
+  const listed = [...index.minors.keys()].map(parseVersion).filter(Boolean);
+  if (!minor && listed.length && listed.every((l) => l.major < v.major || (l.major === v.major && l.minor < v.minor))) {
+    add('warn', `UI5 ${key} is newer than every version in the version overview, so its maintenance is not known yet.`);
+    findings[0].action = `Check SAP's version overview for UI5 ${key}`;
+    return findings;
+  }
 
   if (!minor) {
     add('error', `UI5 ${key} is not listed in the version overview; treat it as out of maintenance.`, recDetails);
@@ -172,7 +180,9 @@ export function evaluate(usage, index, { now, requireLts, warnDays, maintenanceD
     add('warn', `UI5 ${key} has an unrecognised support status in the feed.`);
   } else {
     if (requireLts && !minor.lts) {
-      add('warn', `UI5 ${key} is in maintenance but is not a long-term maintenance version.`);
+      add('warn', `UI5 ${key} is in maintenance but is not a long-term maintenance version.`, recDetails);
+      // no newer long-term version yet: the next one is the way to it
+      if (!useRec) findings.at(-1).action = 'Move to the next long-term maintenance version once SAP releases it';
     }
     if (end) {
       const days = Math.ceil((end - now) / DAY);
@@ -209,7 +219,7 @@ export function evaluate(usage, index, { now, requireLts, warnDays, maintenanceD
     if (f.details?.recommended) {
       f.recommendation = rec.text;
       act(f, usage.kind, rec.key, index.latestPatch.get(rec.key), usage.host);
-    } else if (!f.action && useRec && /removed from the SAP CDN|cloud provisioning/.test(f.message)) {
+    } else if (!f.action && useRec && /removed from the (SAP )?CDN|cloud provisioning/.test(f.message)) {
       // the patch is gone and the whole line should be left: move to the recommended line
       f.recommendation = rec.text;
       act(f, usage.kind, rec.key, index.latestPatch.get(rec.key), usage.host);
@@ -308,10 +318,17 @@ export function versionsFromHtml(text, cdnHosts) {
   return bootstrapsFromHtml(text, cdnHosts).map((b) => b.version);
 }
 
+/**
+ * The parts of a bootstrap URL around the host and version: it may leave out the scheme
+ * ("//ui5.sap.com/...") and load through the cache buster ("resources/sap-ui-cachebuster/sap-ui-core.js").
+ */
+export const BOOTSTRAP_SCHEME = '(?:https?:)?//';
+export const BOOTSTRAP_PATH = 'resources/(?:sap-ui-cachebuster/)?sap-ui-core\\.js';
+
 /** Like versionsFromHtml, with the host each bootstrap URL loads from. */
 export function bootstrapsFromHtml(text, cdnHosts) {
   if (cdnHosts.length === 0) return [];
-  const re = new RegExp(`https?://(${cdnHosts.map(escapeRe).join('|')})/(?:(\\d+\\.\\d+(?:\\.\\d+)?)/)?resources/sap-ui-core\\.js`, 'g');
+  const re = new RegExp(`${BOOTSTRAP_SCHEME}(${cdnHosts.map(escapeRe).join('|')})/(?:(\\d+\\.\\d+(?:\\.\\d+)?)/)?${BOOTSTRAP_PATH}`, 'g');
   return [...text.matchAll(re)].map((m) => ({ host: m[1], version: m[2] ?? null }));
 }
 
