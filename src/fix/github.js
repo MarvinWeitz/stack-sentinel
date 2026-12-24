@@ -1,4 +1,4 @@
-import { readFolder } from './plan.js';
+import { decodeText, readFolder } from './plan.js';
 
 /**
  * Pull requests on GitHub, through the REST API alone: commits are made with the Git data
@@ -88,12 +88,12 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       return (await repoInfo()).default_branch;
     },
 
-    /** A file's text, or null. Files over 1 MB come without content, so they are read as blobs (up to 100 MB). */
+    /** A file's text, NOT_UTF8 (plan.js), or null. Files over 1 MB come without content, so they are read as blobs (up to 100 MB). */
     async readFile(branch, path) {
       const file = await call('GET', `/contents/${refPath(path)}?ref=${encodeURIComponent(branch)}`, undefined, { allow404: true });
       if (!file || Array.isArray(file) || file.type !== 'file') return null;
       const content = file.encoding === 'none' || (!file.content && file.size > 0) ? (await call('GET', `/git/blobs/${file.sha}`)).content : file.content;
-      return Buffer.from(content, 'base64').toString('utf8');
+      return decodeText(Buffer.from(content, 'base64'));
     },
 
     /**

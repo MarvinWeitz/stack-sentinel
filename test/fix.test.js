@@ -10,7 +10,7 @@ import { TRAILER, githubProvider } from '../src/fix/github.js';
 import { azureProvider } from '../src/fix/azure.js';
 import { applyFixes, detectProvider, openPullRequests } from '../src/fix/index.js';
 import { forCmd, npm, refreshLockfiles } from '../src/fix/npm.js';
-import { applyGroup, fitBody, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
+import { NOT_UTF8, applyGroup, fitBody, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
 import { teamsPayload } from '../src/notifiers/webhook.js';
 import { resolveSettings } from '../src/settings.js';
 
@@ -127,6 +127,26 @@ test('fix mode "apply" changes the scanned files', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a file that is not UTF-8 text is left as it is, so its umlauts are not damaged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sentinel-latin1-'));
+  try {
+    await cp(fixture('app'), dir, { recursive: true });
+    const html = (await readFile(join(dir, 'webapp/index.html'), 'utf8')).replace('<body></body>', '<body>Grüße</body>');
+    const latin1 = Buffer.from(html, 'latin1');
+    await writeFile(join(dir, 'webapp/index.html'), latin1);
+    const report = await scan({ root: dir, now, config: ui5Config, fetchJsonImpl: offline });
+    const [result] = await applyFixes(report, dir, { fixOn: 'info' });
+    assert.deepEqual(result.files, ['ui5.yaml']);
+    assert.deepEqual(result.skipped, ['webapp/index.html: it is not UTF-8 text, and changing it would damage its other characters']);
+    assert.deepEqual(await readFile(join(dir, 'webapp/index.html')), latin1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  // the same file read from GitHub
+  const { impl } = fakeFetch([['GET', /\/contents\//, { type: 'file', size: 6, encoding: 'base64', content: Buffer.from('Grüße', 'latin1').toString('base64') }]]);
+  assert.equal(await githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl }).readFile('main', 'index.html'), NOT_UTF8);
 });
 
 // ---------- pull requests ----------

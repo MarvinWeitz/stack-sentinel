@@ -97,9 +97,21 @@ export function describe(id, changes) {
 
 /**
  * Applies a group's changes to the files as `read(file)` returns them (null for a missing
- * file). Returns { files: Map(file -> new text), applied: [change], skipped: [{ change, reason }] }.
+ * file, NOT_UTF8 for one that is not UTF-8 text). Returns { files: Map(file -> new text), applied: [change], skipped: [{ change, reason }] }.
  * Files that end up as they were are left out of `files`.
  */
+/** What a reader gives for a file that is not UTF-8: editing it as text would damage it (umlauts in Latin-1 HTML). */
+export const NOT_UTF8 = Symbol('not UTF-8');
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+/** A file's bytes as text, or NOT_UTF8. */
+export const decodeText = (bytes) => {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    return NOT_UTF8;
+  }
+};
+
 const outside = (file) => {
   const path = posix.normalize(String(file).replace(/\\/g, '/'));
   return posix.isAbsolute(path) || /^[a-z]:/i.test(path) || path === '..' || path.startsWith('../');
@@ -122,7 +134,9 @@ export async function applyGroup(group, read) {
       before.set(change.file, text);
     }
     const text = texts.get(change.file);
-    const result = text == null ? { skipped: 'file not found' } : applyFix(text, change.finding);
+    const result = text == null ? { skipped: 'file not found' }
+      : text === NOT_UTF8 ? { skipped: 'it is not UTF-8 text, and changing it would damage its other characters' }
+        : applyFix(text, change.finding);
     if (result.skipped) {
       skipped.push({ change, reason: result.skipped });
       continue;
@@ -130,7 +144,7 @@ export async function applyGroup(group, read) {
     texts.set(change.file, result.text);
     applied.push(change);
   }
-  const files = new Map([...texts].filter(([file, text]) => text != null && text !== before.get(file)));
+  const files = new Map([...texts].filter(([file, text]) => typeof text === 'string' && text !== before.get(file)));
   return { files, applied, skipped };
 }
 

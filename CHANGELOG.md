@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- A file that is not UTF-8 text, such as an HTML page saved as Latin-1, is
+  left as it is and the output says why. Before, fixing its UI5 version
+  damaged its umlauts.
 - Fixes never change a file outside the scanned folder. A crafted
   `package-lock.json` could name a `package.json` above it, which
   `--fix apply` would then have changed.

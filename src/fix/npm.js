@@ -140,7 +140,11 @@ const workspacesOf = (lockText) => Object.keys(JSON.parse(lockText).packages ?? 
  * published before it (npm's --before), for minReleaseAgeDays. `ignored` names packages an
  * ignore rule covers; { alsoMoved } lists those npm moved anyway, as another package needed it.
  */
-export async function refreshLockfiles(group, files, read, { run = npm, timeoutSeconds = 300, before, ignored = [] } = {}) {
+export async function refreshLockfiles(group, files, readAny, { run = npm, timeoutSeconds = 300, before, ignored = [] } = {}) {
+  const read = async (path) => {
+    const text = await readAny(path);
+    return typeof text === 'string' ? text : null;
+  };
   const age = before ? [`--before=${before.toISOString()}`] : [];
   const out = new Map(files);
   const alsoMoved = [];

@@ -5,12 +5,12 @@ import { azureProvider } from './azure.js';
 import { githubProvider } from './github.js';
 import { releaseNotes } from './notes.js';
 import { refreshLockfiles } from './npm.js';
-import { GROUPS, applyGroup, belongsTo, closedByTool, describe, fitBody, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
+import { GROUPS, applyGroup, belongsTo, closedByTool, decodeText, describe, fitBody, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
 
 /** Changes the files in the scanned folder itself. Returns [{ group, files, skipped }]. */
 export async function applyFixes(report, root, { fixOn, only, runNpm, before }) {
   const results = [];
-  const read = (file) => readFile(join(root, file), 'utf8').catch(() => null);
+  const read = (file) => readFile(join(root, file)).then(decodeText, () => null);
   for (let group of planFixes(report.findings, { fixOn, only })) {
     let { files, applied, skipped } = await applyGroup(group, read);
     const notes = skipped.map((s) => `${s.change.file}: ${s.reason}`);
