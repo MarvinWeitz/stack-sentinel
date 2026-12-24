@@ -1,3 +1,4 @@
+import { unmention } from './fix/notes.js';
 import { fitBody, folderMarker } from './fix/plan.js';
 import { describeFiles, groupFindings } from './report.js';
 
@@ -62,7 +63,8 @@ export function dashboardBlocks(report) {
   return blocks;
 }
 
-const mdCell = (text) => String(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+// findings can quote advisory titles, which other people wrote: they must not notify anyone on GitHub
+const mdCell = (text) => unmention(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 
 /** `folder`, when given, is the scanned folder: the hidden line that tells two scans' dashboards apart. */
 export function toMarkdown(blocks, { folder } = {}) {
@@ -70,7 +72,7 @@ export function toMarkdown(blocks, { folder } = {}) {
   for (const b of blocks) {
     if (b.type === 'p') out.push(b.text, '');
     if (b.type === 'h') out.push(`### ${b.text}`, '');
-    if (b.type === 'list') out.push(...b.items.map((i) => `- ${i}`), '');
+    if (b.type === 'list') out.push(...b.items.map((i) => `- ${unmention(i)}`), '');
     if (b.type === 'table') {
       out.push(`| ${b.head.join(' | ')} |`, `| ${b.head.map(() => '---').join(' | ')} |`, ...b.rows.map((r) => `| ${r.map(mdCell).join(' | ')} |`), '');
     }

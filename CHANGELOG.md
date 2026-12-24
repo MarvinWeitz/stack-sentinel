@@ -10,6 +10,8 @@ release notes.
 
 ## Unreleased
 
+- Advisory titles quoted in fix pull requests and the GitHub dashboard no
+  longer notify the GitHub accounts or link the issues they mention.
 - When the `cap` and `npm-audit` fixes run npm, they pass on only the
   registry, sign-in and resolution settings of the project's `.npmrc`, and
   none of the pipeline's tokens unless `.npmrc` names one. Before, a setting

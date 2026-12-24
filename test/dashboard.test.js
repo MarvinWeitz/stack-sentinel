@@ -72,6 +72,12 @@ test('GitHub: one labelled issue, created once and then kept up to date', async 
   assert.match(seen.at(-1)[2].body, /Scanned on 2026-11-06/);
 });
 
+test('the dashboard\'s Markdown notifies no one that an advisory title mentions', () => {
+  const md = toMarkdown([{ type: 'table', head: ['Finding'], rows: [['x has 1 advisory: thanks @octocat (#42)']] }, { type: 'list', items: ['@someone'] }]);
+  assert.match(md, /thanks @\u200boctocat \(#\u200b42\)/);
+  assert.match(md, /- @\u200bsomeone/);
+});
+
 test('GitHub: the scans of two folders of one repository keep a dashboard each', async () => {
   let issues = [{ number: 1, title: 'old', body: `x\n${DASHBOARD_MARKER}`, html_url: 'https://gh/issues/1' }];
   const { impl, seen } = fakeFetch([

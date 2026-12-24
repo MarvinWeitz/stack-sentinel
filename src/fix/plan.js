@@ -1,5 +1,6 @@
 import { atLeast } from '../severity.js';
 import { applyFix } from './edits.js';
+import { unmention } from './notes.js';
 
 /**
  * Fixes are grouped by what they change, one pull request per group. A group's id is part of
@@ -169,9 +170,10 @@ export function pullRequestBody(group, applied, report, notes = [], releaseNotes
     const version = finding.fix.from ?? finding.version;
     const from = version ? `\`${version}\`` : 'not set';
     const what = finding.fix.to ? `${from} → \`${finding.fix.to}\`` : 'removed';
-    return `| \`${file}\` | ${what} | ${finding.message.replace(/\|/g, '\\|')} |`;
+    // findings can quote advisory titles, which other people wrote
+    return `| \`${file}\` | ${what} | ${unmention(finding.message).replace(/\|/g, '\\|')} |`;
   });
-  const why = [...new Set(applied.map((c) => c.finding.recommendation).filter(Boolean))];
+  const why = [...new Set(applied.map((c) => c.finding.recommendation).filter(Boolean))].map(unmention);
   const after = {
     'npm-overrides': ['', 'Run `npm install` afterwards to check that the lockfile still agrees.'],
     cap: ['', 'A new major version can need changes to the code: read the [release notes](https://cap.cloud.sap/docs/releases/) '

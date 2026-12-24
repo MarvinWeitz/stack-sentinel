@@ -89,6 +89,9 @@ test('applies a group to the files as given and reports what did not apply', asy
   assert.match(body, /\| `ui5\.yaml` \| `1\.120\.51` → `1\.148\.12` \|/);
   assert.match(body, /UI5 1\.148 is in long-term maintenance until 2027-09-30\./);
   assert.match(body, /<!-- stack-sentinel-fix: ui5 1\.148\.12 -->$/);
+  // advisory titles in findings are other people's text: they notify no one
+  const titled = { file: 'package-lock.json', finding: { message: 'lodash 4.17.20 has 1 advisory: Reported by @octocat, see #123, in @sap/cds.', version: '4.17.20', fix: { to: '4.17.21' } } };
+  assert.match(pullRequestBody(group, [titled], report), /Reported by @\u200boctocat, see #\u200b123, in @sap\/cds\./);
 });
 
 test('unneeded npm overrides become their own group', async () => {

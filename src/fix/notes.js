@@ -19,11 +19,17 @@ const MAX_BODY = 1500;
  */
 export function quote(text, max = MAX_BODY) {
   const cut = text.length > max ? `${text.slice(0, max).replace(/\s+\S*$/, '')} …` : text;
-  return cut
-    .replace(/https?:\/\/github\.com\//g, 'https://redirect.github.com/')
-    .replace(/(^|[^\w`/])@([A-Za-z0-9][\w-]*)/g, '$1@\u200b$2')
-    .replace(/(^|[^&])#(\d+)\b/g, '$1#\u200b$2');
+  return unmention(cut.replace(/https?:\/\/github\.com\//g, 'https://redirect.github.com/'));
 }
+
+/**
+ * Text with its @mentions and #references broken, so that GitHub neither notifies nor links
+ * them. npm scopes such as @sap/cds stay as they are: GitHub reads them as a team, which only
+ * the team's own organization can mention.
+ */
+export const unmention = (text) => String(text)
+  .replace(/(^|[^\w`/])@([A-Za-z0-9][\w-]*)(?![\w-]*\/)/g, '$1@\u200b$2')
+  .replace(/(^|[^&])#(\d+)\b/g, '$1#\u200b$2');
 
 /** "git+https://github.com/lodash/lodash.git" -> { owner, repo }, or null for anything not on GitHub. */
 export function githubRepository(repository) {
