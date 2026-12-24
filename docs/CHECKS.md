@@ -15,7 +15,7 @@ Compares the UI5 versions a project uses with SAP's version overview feed
 | --- | --- |
 | `ui5.yaml` → `framework.version` | Version used for local development and builds |
 | `ui5.yaml` → `fiori-tools-proxy` → `ui5.version` | Version the SAP Fiori tools preview loads; without one it loads the latest release (reported as info) |
-| `*.html` → CDN bootstrap URL | Version loaded at runtime from the SAP CDN |
+| `*.html` → CDN bootstrap URL | Version loaded at runtime from the SAP CDN, also from an address starting with `//` or through `sap-ui-cachebuster/sap-ui-core.js` |
 | `manifest.json` → `"sap.platform.cf".ui5VersionNumber` | Version SAP Build Work Zone loads for the app on SAP BTP (`1.136.5`, or `1.136.x` for the latest patch) |
 | `manifest.json` → `minUI5Version` | Lower bound only, so never worse than info |
 | `ui5.probes` in the config | Version reported by a running system |
@@ -62,8 +62,8 @@ release schedule
 | --- | --- |
 | `package.json` → `engines.node` | The range of Node.js versions the project accepts; on Cloud Foundry the buildpack picks the runtime from it |
 | `.nvmrc`, `.node-version` | The version used for local development and CI |
-| CI pipelines (`.github/workflows/*.yml`, `azure-pipelines*.yml`) → `actions/setup-node` `node-version`, `NodeTool` `versionSpec`, `UseNode` `version` | The version the pipeline builds and tests with; expressions and build matrices are not read |
-| `Dockerfile`, `Containerfile` → `FROM node:<tag>` | The version of the official node image the container is built on |
+| CI pipelines (`.github/workflows/*.yml`, `azure-pipelines*.yml`) → `actions/setup-node` `node-version`, `NodeTool` `versionSpec`, `UseNode` `version` | The version the pipeline builds and tests with, also in a flow map (`with: { node-version: 20 }`); expressions and build matrices are not read |
+| `Dockerfile`, `Containerfile` → `FROM node:<tag>` | The version of the official node image the container is built on: a version, a codename (`node:iron-alpine`), or none (`FROM node`, `node:alpine`), which is the latest release. A digest alone (`node@sha256:…`) is not read |
 
 | Severity | When |
 | --- | --- |
@@ -72,7 +72,17 @@ release schedule
 | info | The newest allowed version is in maintenance and a newer long-term support release exists; the root `package.json` declares no Node.js version |
 
 A range is judged by the best version it allows, so `>=22` stays fine as long
-as some supported release satisfies it. This check knows only Node.js's own
+as some supported release satisfies it.
+
+The action moves to the newest long-term support line; with
+`minReleaseAgeDays`, only once that line has been in long-term support that
+many days. In an app deployed to Cloud Foundry, the places that set Node.js
+for it (in its folder, or in a folder that holds it) move only as far as the
+buildpack ships, so they stay on one line with the deployed app. An image
+moves to a tag that exists: `node:20-buster-slim` becomes `node:24-slim`,
+because images of newer lines are not built on older Debian or Alpine
+releases. An image pinned by digest, or without a version in its tag, gets
+the action but no automatic change. This check knows only Node.js's own
 dates; which versions Cloud Foundry still offers is covered by
 `cf-node-version`.
 
@@ -89,7 +99,7 @@ The check applies only to projects with a deployment descriptor:
 
 | Where it looks | Meaning |
 | --- | --- |
-| `mta.yaml` → modules of type `nodejs`, `approuter.nodejs`, `javascript.nodejs`, `hdb`, or with a Node.js buildpack | The Node.js apps that get deployed |
+| `mta.yaml` → modules of type `nodejs`, `approuter.nodejs`, `javascript.nodejs`, `hdb`, or with a Node.js buildpack among their buildpacks | The Node.js apps that get deployed |
 | `manifest.yml` → `applications` | The same, for projects pushed with `cf push` |
 | `engines.node` in each such module's `package.json` | The version Cloud Foundry is asked for |
 
@@ -138,7 +148,15 @@ Checks the packages installed through `package-lock.json` (or
 `npm-shrinkwrap.json`) for known vulnerabilities. It asks the same service
 `npm audit` uses, on the npm registry, so its results match `npm audit`. It
 reads the lockfile only; nothing is installed. Projects without an npm
-lockfile (for example with yarn or pnpm) are not checked.
+lockfile (for example with yarn or pnpm) are not checked; a `pnpm-lock.yaml`,
+`yarn.lock` or `bun.lock` without a `package-lock.json` next to it is a
+warning that says so.
+
+Pre-release versions are judged as `npm audit` judges them, so
+`5.0.0-beta.1` falls under `<5.0.0`. An advisory whose range cannot be read is
+still reported, without a fixed version. The fixed version the action names is
+past every advisory the registry gave for the package, not only the ones the
+installed version falls under.
 
 | Severity | When |
 | --- | --- |
@@ -185,6 +203,9 @@ no longer does anything, with the action to remove it:
   already allows the installed version. The lockfile records the ranges the
   packages declare themselves, before any override, so removing the override
   leaves the same version installed.
+- **May no longer be needed:** the same, but the override allows less at the
+  top than the packages asking for it, for example an exact version. It may
+  hold the package back on purpose, so it is reported without a fix.
 - **Unused:** the overridden package is not installed at all (or, for an
   override scoped under a parent, not below that parent).
 
@@ -214,6 +235,10 @@ info finding saying so.
   license they modify.
 - **Ids match without their variant**: `GPL-3.0` on a list also matches
   `GPL-3.0-only`, `GPL-3.0-or-later` and `GPL-3.0+`. Case does not matter.
+- **Common names of the GNU licenses count as their ids**: `GPLv3`, `GPL-3`
+  and `GPL3` as `GPL-3.0`, `AGPLv3` as `AGPL-3.0`, `LGPLv2.1` as `LGPL-2.1`.
+  A name without a version, such as `GPL`, counts as the worst of its
+  versions. Words such as `Proprietary` count as no SPDX license.
 - **LGPL and MPL are not denied by default.** They are weak copyleft, which
   most policies allow for libraries used unchanged. Add them to
   `license.deny` if yours does not.
