@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scan } from '../src/cli.js';
-import { parseIgnoreRules } from '../src/ignore.js';
+import { applyIgnores, parseIgnoreRules } from '../src/ignore.js';
 
 const fixture = (p) => fileURLToPath(new URL(`./fixtures/${p}`, import.meta.url));
 const advisories = JSON.parse(await readFile(fixture('npm-advisories.json'), 'utf8'));
@@ -43,11 +43,23 @@ test('a rule past its date stops applying and says so; a rule that matches nothi
     ['info', 'The ignore rule for GHSA-xvch-5gv4-984h ended on 2026-10-12 (waiting for a release), so what it matches is reported again.'],
     ['info', 'The ignore rule for npm-audit: left-pad matches no finding.'],
   ]);
+  // an expired rule that matches nothing, or only findings that are fine, does not claim a report
+  const quiet = await audit([{ advisory: 'GHSA-0000-0000-0000', until: '2026-10-12' }, { check: 'npm-audit', package: 'left-pad', until: '2026-10-12' }]);
+  assert.deepEqual(quiet.findings.filter((f) => f.check === 'ignore').map((f) => [f.message, f.action]), [
+    ['The ignore rule for GHSA-0000-0000-0000 ended on 2026-10-12, and it matches no finding.', 'Remove the rule from "ignore" in the config file'],
+    ['The ignore rule for npm-audit: left-pad ended on 2026-10-12, and it matches no finding.', 'Remove the rule from "ignore" in the config file'],
+  ]);
   // the last day still counts
   assert.equal(about(await audit([{ advisory: 'GHSA-xvch-5gv4-984h', until: '2026-10-13' }]), 'minimist'), undefined);
   // a rule for a check that failed to run is not called unused
   const failed = await scan({ root: fixture('audit-app'), now, config: { checks: ['npm-audit'], ignore: [{ check: 'npm-audit', package: 'left-pad' }] }, postJsonImpl: async () => [1] });
   assert.ok(!failed.findings.some((f) => f.check === 'ignore'));
+  const upToDate = { check: 'ui5-version', severity: 'ok', source: 'config', file: 'ui5-mock.yaml', message: 'UI5 1.136.6 is current.' };
+  const { notes } = applyIgnores([upToDate], parseIgnoreRules([{ file: '^ui5-mock\\.yaml$', until: '2026-10-12' }], now), { ran: ['ui5-version'], failed: new Set() });
+  assert.deepEqual(notes.map((f) => f.message), ['The ignore rule for files matching ^ui5-mock\\.yaml$ ended on 2026-10-12, and it matches no finding.']);
+  // an expired rule for a check that failed only says that it ended
+  const unknown = await scan({ root: fixture('audit-app'), now, config: { checks: ['npm-audit'], ignore: [{ check: 'npm-audit', package: 'left-pad', until: '2026-10-12' }] }, postJsonImpl: async () => [1] });
+  assert.deepEqual(unknown.findings.filter((f) => f.check === 'ignore').map((f) => f.message), ['The ignore rule for npm-audit: left-pad ended on 2026-10-12.']);
 });
 
 test('findings of any check can be ignored by file, version or message', async () => {

@@ -8,6 +8,12 @@ version and the date. The tests fail while the version in `package.json` has
 no entry here, and the Release workflow publishes the entry as the GitHub
 release notes.
 
+## Unreleased
+
+- An ignore rule past its date only says that what it matches is reported
+  again when a finding is in fact reported. When nothing it matches needs
+  attention, it says the rule matches no finding and can be removed.
+
 ## 0.6.0 - 2026-12-24
 
 - **Check when you upgrade.** A key in the project's config file that is not
