@@ -10,6 +10,15 @@ release notes.
 
 ## Unreleased
 
+- The GitHub pipeline example has two jobs. `report` can only read, and
+  `fix`, which can write, runs instead when the variable `SENTINEL_FIX_MODE`
+  is `pr` or `SENTINEL_DASHBOARD_ENABLED` is `true`. A project that only
+  wants reports no longer gives the tool write access. If you turned fix mode
+  or the dashboard on in a config file, set the variable as well. Copy the
+  new example to get this.
+- The version a vulnerability finding says to update to is one the registry
+  has published and not deprecated. For lodash it named 4.17.24, which does
+  not exist, instead of 4.18.1.
 - A key in the project's config file that is not a setting, such as
   `"failon"` or `"skipCheck"`, stops the run with exit code `2` and names the
   setting that was probably meant. Before, the default kept running without a

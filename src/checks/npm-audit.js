@@ -181,7 +181,7 @@ export function evaluate(lockfile, packages, advisories, cfg, graph) {
     const devNote = pkg.dev ? ' (development dependency)' : '';
     const origin = graph ? explain(graph, lockfile, pkg) : null;
     const unread = hits.filter((a) => !parseRange(a.vulnerable_versions ?? '')).map((a) => a.vulnerable_versions);
-    const fixed = unread.length ? null : firstFixedVersion(version, hits, known);
+    const fixed = unread.length ? null : publishedFrom(firstFixedVersion(version, hits, known), cfg.published?.get(pkg.name));
     const unreadAction = unread.length && `Read the advisories of ${pkg.name} and update it to a version they do not name: `
       + `the affected versions "${unread[0]}" could not be read, so no fixed version is named`;
     findings.push({
@@ -234,6 +234,39 @@ export function firstFixedVersion(version, hits, known = hits) {
     }
   }
   return formatVersion(fixed);
+}
+
+/**
+ * The lowest of `published` (versions on the registry) that is at least `fixed`, so the
+ * finding names a version that exists: an advisory "<=4.17.23" gives 4.17.24, which may never
+ * have been published. Pre-releases count only when `fixed` is one. Without a list, or when
+ * nothing published is high enough yet, `fixed` stays as it is.
+ */
+export function publishedFrom(fixed, published) {
+  const target = fixed && parts(fixed);
+  if (!target || !published?.length) return fixed;
+  const pre = fixed.includes('-');
+  const candidates = published
+    .filter((v) => pre || !v.includes('-'))
+    .map((v) => [v, parts(v)])
+    .filter(([, p]) => p && compareVersions(p, target) >= 0)
+    .sort(([, a], [, b]) => compareVersions(a, b));
+  return candidates[0]?.[0] ?? fixed;
+}
+
+/**
+ * The versions of `name` on the registry that are not deprecated, from the short form of its
+ * metadata. Undefined when the registry cannot say, so the finding falls back to the
+ * advisory's own range.
+ */
+async function publishedVersions(ctx, registry, name) {
+  try {
+    const doc = await ctx.fetchJson(`${registry.replace(/\/+$/, '')}/${name.replace('/', '%2F')}`, { accept: 'application/vnd.npm.install-v1+json' });
+    if (!doc?.versions || typeof doc.versions !== 'object') return undefined;
+    return Object.entries(doc.versions).filter(([, meta]) => !meta?.deprecated).map(([v]) => v);
+  } catch {
+    return undefined;
+  }
 }
 
 const folder = (lockfile) => (posix.dirname(lockfile) === '.' ? 'the project folder' : posix.dirname(lockfile));
@@ -474,6 +507,7 @@ export const npmAuditCheck = {
     }));
     if (lockfiles.length === 0) return findings;
     const url = `${cfg.registry.replace(/\/+$/, '')}/-/npm/v1/security/advisories/bulk`;
+    const published = new Map(); // package name -> versions on the registry, for the fixed version named
     for (const lockfile of lockfiles) {
       let lock;
       try {
@@ -494,7 +528,10 @@ export const npmAuditCheck = {
         manifest = JSON.parse(await readFile(join(ctx.root, posix.dirname(lockfile), 'package.json'), 'utf8'));
       } catch { /* none, or unreadable: nothing to say about overrides */ }
       const graph = dependencyGraph(lock, manifest);
-      const found = evaluate(lockfile, packages, advisories, { ...cfg, ignoreAdvisory: ctx.ignoreAdvisory }, graph);
+      for (const [name, list] of Object.entries(advisories)) {
+        if (Array.isArray(list) && list.length && !published.has(name)) published.set(name, await publishedVersions(ctx, cfg.registry, name));
+      }
+      const found = evaluate(lockfile, packages, advisories, { ...cfg, ignoreAdvisory: ctx.ignoreAdvisory, published }, graph);
       if (found.length === 0) {
         const unique = new Set(packages.map((p) => `${p.name}@${p.version}`)).size;
         const scope = cfg.reportFrom === 'info' ? 'No known vulnerabilities' : `No known vulnerabilities of ${cfg.reportFrom} severity or above`;

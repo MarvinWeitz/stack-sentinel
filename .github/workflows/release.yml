@@ -132,6 +132,7 @@ jobs:
           # The notes are the version's entry in CHANGELOG.md; npm test made sure it exists
           awk -v v="$VERSION" '$1 == "##" { if (found) exit; found = ($2 == v); next } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" --target "$SHA" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "::notice::Released v$VERSION. Point the stack-sentinel entry of the cbs Agentic Marketplace at it: source.ref = v$VERSION in .agents/plugins/marketplace.json, then npm run sync."
       - name: Dry run summary
         if: ${{ inputs.dry_run && steps.check.outputs.skip != 'true' }}
         env:

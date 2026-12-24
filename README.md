@@ -307,6 +307,11 @@ value for all of a customer's repositories at once. The GitHub workflow picks
 up every variable whose name starts with `SENTINEL_`, so settings added to
 the tool later need no change to the workflow file either.
 
+The GitHub example gives the tool write access only when it needs it: its
+`report` job can only read, and its `fix` job, which can write, runs instead
+when the variable `SENTINEL_FIX_MODE` is `pr` or `SENTINEL_DASHBOARD_ENABLED`
+is `true`.
+
 This repository runs the GitHub example on itself, unchanged
 (`.github/workflows/stack-sentinel.yml`), and a test keeps the two files
 identical.
@@ -478,7 +483,11 @@ Cloud Foundry, which would be a guess.
 | An open pull request after the default branch moved | Rebuilt on top of the default branch, unless someone else added commits to it | Gets a commit on top, because pipelines may not force-push |
 
 The examples already carry the permissions and the token mapping, so turning
-it on needs no change to the pipeline file.
+it on needs no change to the pipeline file. The GitHub example has two jobs:
+`report` can only read, and `fix`, which can write, runs instead when the
+variable `SENTINEL_FIX_MODE` is `pr` or `SENTINEL_DASHBOARD_ENABLED` is
+`true`. If you turn fix mode or the dashboard on in a config file, set the
+variable as well, or the run has no write access.
 
 <a id="dashboard"></a>
 
@@ -508,7 +517,7 @@ links it.
 | | GitHub Actions | Azure DevOps |
 | --- | --- | --- |
 | What it is | An issue with the label `stack-sentinel` | A work item of type `Task` (`dashboard.workItemType`) with the tag `stack-sentinel`, in the pipeline's project |
-| Allow it once | `issues: write` in the workflow's permissions (the example has it) | The project's build service needs "Edit work items in this node" on the area path (Project settings → Project configuration → Areas) |
+| Allow it once | `issues: write` in the workflow's permissions (the example's `fix` job has it, and runs when the variable `SENTINEL_DASHBOARD_ENABLED` is `true`) | The project's build service needs "Edit work items in this node" on the area path (Project settings → Project configuration → Areas) |
 | Token | `GITHUB_TOKEN`, or `SENTINEL_FIX_TOKEN` when it is set, which then needs "Issues" write access | `$(System.AccessToken)`, mapped in the example |
 
 <a id="heartbeat"></a>
@@ -633,6 +642,13 @@ pipelines has therefore been looked at by a person.
 
 The workflow has a "dry run" option that does steps 1 to 3 and changes
 nothing.
+
+The agent skill reaches agents through the
+[cbs Agentic Marketplace](https://github.com/cbs-consulting/agentic-marketplace),
+whose entry pins a release tag, so agents get the skill that matches the
+version on npm. After a release, set `source.ref` of the `stack-sentinel`
+entry in its `.agents/plugins/marketplace.json` to the new tag (`v<version>`)
+and run `npm run sync` there.
 
 `stack-sentinel --version` prints the running version. Every report and
 heartbeat carries it as `toolVersion`, and the Teams card shows it, so you can

@@ -79,7 +79,7 @@ config, default. `--show-config` prints every setting, its value and where it ca
 | Other settings | Same page, Variables tab: `SENTINEL_<KEY>`; organization variables apply to all repositories | Same Variables dialog |
 | Fix pull requests | Variable `SENTINEL_FIX_MODE` = `pr`, and Settings, Actions, General, Workflow permissions: "Allow GitHub Actions to create and approve pull requests" | Variable `SENTINEL_FIX_MODE` = `pr`, and Project settings, Repositories, the repository, Security, the project's build service: "Contribute" and "Contribute to pull requests" |
 | Checks on fix pull requests | Secret `SENTINEL_FIX_TOKEN`: a fine-grained token for this repository with Contents and Pull requests read and write (add Workflows to let it update workflow files, and Issues when the dashboard is on) | Nothing to do |
-| Dashboard | Variable `SENTINEL_DASHBOARD_ENABLED` = `true` (the example already has `issues: write`) | Same variable, and the build service needs "Edit work items in this node" on the area path |
+| Dashboard | Variable `SENTINEL_DASHBOARD_ENABLED` = `true` (it switches the example to its `fix` job, which has `issues: write`) | Same variable, and the build service needs "Edit work items in this node" on the area path |
 | Heartbeat | Secret `SENTINEL_HEARTBEAT_URL`, one address per project at a service that alerts on a missing ping | Secret variable with the same name |
 
 The pipeline examples run Mondays 06:17 UTC; nothing else needs scheduling.

@@ -41,7 +41,9 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
         : res.status === 403 || res.status === 404
           ? path.startsWith('/issues') && !/\/comments$/.test(path)
             ? ' The dashboard needs "issues: write" in the permissions block of the workflow, or, when SENTINEL_FIX_TOKEN is set, "Issues" write access for that token.'
+              + ' The pipeline example grants it only when the variable SENTINEL_DASHBOARD_ENABLED is true.'
             : ' The token needs "contents: write" and "pull-requests: write" in the permissions block of the workflow, or, when SENTINEL_FIX_TOKEN is set, "Contents" and "Pull requests" write access for that token.'
+              + ' The pipeline example grants them only when the variable SENTINEL_FIX_MODE is pr or SENTINEL_DASHBOARD_ENABLED is true.'
           : '';
       throw Object.assign(new Error(`GitHub answered ${method} ${path} with HTTP ${res.status}${detail ? `: ${detail}` : ''}.${hint}`), { status: res.status });
     }

@@ -156,7 +156,10 @@ Pre-release versions are judged as `npm audit` judges them, so
 `5.0.0-beta.1` falls under `<5.0.0`. An advisory whose range cannot be read is
 still reported, without a fixed version. The fixed version the action names is
 past every advisory the registry gave for the package, not only the ones the
-installed version falls under.
+installed version falls under. It is also a version the registry has
+published and not deprecated: an advisory for `<=4.17.23` would otherwise
+name 4.17.24, which may not exist. When the registry cannot list the
+versions, the advisory's own answer is named.
 
 | Severity | When |
 | --- | --- |
