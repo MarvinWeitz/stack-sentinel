@@ -13,6 +13,10 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
   const projectApi = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis/wit`;
   const base = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repositoryId)}`;
   const heads = (branch) => `refs/heads/${branch}`;
+  const projectRoot = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis`;
+  // $(System.AccessToken) is a JWT and goes as Bearer; a personal access token goes as Basic
+  // with an empty user name, as Microsoft documents it
+  const authorization = /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/.test(token) ? `Bearer ${token}` : `Basic ${Buffer.from(`:${token}`).toString('base64')}`;
 
   async function call(method, path, body, { allow404 = false, root = base, contentType = 'application/json' } = {}) {
     const sep = path.includes('?') ? '&' : '?';
@@ -20,7 +24,7 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
       method,
       headers: {
         accept: 'application/json',
-        authorization: `Bearer ${token}`,
+        authorization,
         ...(body ? { 'content-type': contentType } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -123,10 +127,19 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
       return { id: pr.pullRequestId, url: await webUrl(pr.pullRequestId) };
     },
 
-    /** Sets the pull request to complete by itself once its branch policies pass. */
+    /**
+     * Sets the pull request to complete by itself once its branch policies pass. Without a
+     * blocking policy on the target branch it would complete at once, so it is refused then,
+     * as GitHub refuses auto-merge without required checks.
+     */
     async enableAutoMerge(pr) {
+      const target = (await repo()).defaultBranch;
+      const policies = await call('GET', `/git/policy/configurations?repositoryId=${encodeURIComponent(repositoryId)}&refName=${encodeURIComponent(target)}`, undefined, { root: projectRoot });
+      if (!(policies.value ?? []).some((p) => p.isEnabled && p.isBlocking && !p.isDeleted)) {
+        throw new Error(`auto-complete needs a required branch policy, such as build validation, on ${target.replace(/^refs\/heads\//, '')}; without one the pull request would complete at once`);
+      }
       const res = await fetchImpl(`${collectionUri.replace(/\/*$/, '/')}_apis/connectionData`, {
-        headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+        headers: { accept: 'application/json', authorization },
         signal: AbortSignal.timeout(timeoutSeconds * 1000),
       });
       if (!res.ok) throw new Error(`Azure DevOps answered GET /_apis/connectionData with HTTP ${res.status}`);

@@ -443,6 +443,34 @@ test('Azure DevOps: pushes a new branch from the base, and a commit on top of an
   assert.ok(seen.every(([, u]) => u.startsWith('https://dev.azure.com/org/P/_apis/git/repositories/r') && u.includes('api-version=7.1')));
 });
 
+test('Azure DevOps: the pipeline\'s token goes as Bearer, a personal access token as Basic', async () => {
+  const headerFor = async (token) => {
+    const { impl, seen } = fakeFetch([['GET', /\/repositories\/r\?/, { defaultBranch: 'refs/heads/main' }]]);
+    await azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token, fetchImpl: impl }).defaultBranch();
+    return seen[0][3].authorization;
+  };
+  assert.equal(await headerFor('eyJ0eXAi.eyJuYW1l.c2ln'), 'Bearer eyJ0eXAi.eyJuYW1l.c2ln');
+  assert.equal(await headerFor('pat123'), `Basic ${Buffer.from(':pat123').toString('base64')}`);
+});
+
+test('Azure DevOps: auto-complete only with a required policy on the target branch, as it would complete at once otherwise', async () => {
+  let policies = [];
+  const { impl, seen } = fakeFetch([
+    ['GET', /\/repositories\/r\?/, { defaultBranch: 'refs/heads/main' }],
+    ['GET', /\/P\/_apis\/git\/policy\/configurations\?repositoryId=r&refName=refs%2Fheads%2Fmain&/, () => ({ value: policies })],
+    ['GET', /\/_apis\/connectionData/, { authenticatedUser: { id: 'me' } }],
+    ['PATCH', /\/pullrequests\/7\?/, {}],
+  ]);
+  const az = azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: impl });
+  await assert.rejects(az.enableAutoMerge({ id: 7 }), /auto-complete needs a required branch policy, such as build validation, on main/);
+  policies = [{ isEnabled: true, isBlocking: false }, { isEnabled: false, isBlocking: true }];
+  await assert.rejects(az.enableAutoMerge({ id: 7 }), /needs a required branch policy/);
+  assert.ok(!seen.some(([m]) => m === 'PATCH'));
+  policies = [{ isEnabled: true, isBlocking: true, type: { displayName: 'Build' } }];
+  await az.enableAutoMerge({ id: 7 });
+  assert.deepEqual(seen.at(-1)[2], { autoCompleteSetBy: { id: 'me' }, completionOptions: { mergeStrategy: 'squash', deleteSourceBranch: true } });
+});
+
 test('picks the platform from the pipeline\'s variables, and says what is missing', () => {
   assert.equal(detectProvider({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 't' }, {}).platform, 'github');
   assert.throws(() => detectProvider({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'o/r' }, {}), /GITHUB_TOKEN/);

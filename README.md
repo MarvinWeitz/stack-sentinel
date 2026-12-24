@@ -382,7 +382,9 @@ Cloud Foundry, which would be a guess.
   auto-merge" and a branch protection rule with required checks, and since
   checks do not start for pull requests opened with `GITHUB_TOKEN`, a
   `SENTINEL_FIX_TOKEN`. On Azure DevOps it sets the pull request to complete
-  by itself once its branch policies pass. If it cannot be turned on, the
+  by itself once its branch policies pass, and needs a required policy, such
+  as build validation, on the default branch, without which it would
+  complete at once. If it cannot be turned on, the
   pull request stays open and the output says why. When a later run moves
   the pull request beyond what `fix.autoMerge` allows, for example from a
   patch to a new release line, auto-merge is turned off before the new
@@ -435,7 +437,7 @@ Cloud Foundry, which would be a guess.
 | --- | --- | --- |
 | Turn it on | Variable `SENTINEL_FIX_MODE` = `pr` | Pipeline variable `SENTINEL_FIX_MODE` = `pr` |
 | Allow it once | Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" | Project settings → Repositories → the repository → Security → the project's build service: "Contribute" and "Contribute to pull requests" |
-| Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example |
+| Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example. A personal access token in `SENTINEL_FIX_TOKEN` works too |
 | The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access, and "Issues" write access if the [dashboard](#dashboard) is on, as it uses the same token | Run as usual |
 | An open pull request after the default branch moved | Rebuilt on top of the default branch, unless someone else added commits to it | Gets a commit on top, because pipelines may not force-push |
 

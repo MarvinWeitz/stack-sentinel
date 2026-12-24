@@ -22,7 +22,7 @@ schedules:
   - cron: "17 6 * * 1" # Mondays 06:17 UTC
     displayName: Weekly stack-sentinel scan
     branches:
-      include: [main] # the branch to scan
+      include: [main] # the branch to scan: change it if the default branch has another name, such as master
     always: true # run even when there are no new commits
 pool:
   vmImage: ubuntu-latest

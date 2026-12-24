@@ -10,6 +10,13 @@ release notes.
 
 ## Unreleased
 
+- Azure DevOps: a personal access token in `SENTINEL_FIX_TOKEN` is sent the
+  way Microsoft documents it (Basic), so it signs in. The pipeline's own
+  token is sent as before.
+- Azure DevOps: auto-complete (`fix.autoMerge`) is only set when the default
+  branch has a required branch policy. Without one, the pull request would
+  complete at once instead of after its checks; the output says so, as on
+  GitHub.
 - Fix pull requests and the dashboard stay within GitHub's limit of 65,536
   characters. Release notes that would go over it become links, and a text
   that is still too long is cut at a line and says so. Before, GitHub
