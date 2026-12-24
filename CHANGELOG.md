@@ -10,6 +10,10 @@ release notes.
 
 ## Unreleased
 
+- In a repository with many pull requests, stack-sentinel finds its own
+  again. It read only the 100 most recently updated ones, so an older open
+  fix pull request could be missed and the run failed, or a declined one
+  was opened again.
 - A fix pull request that stack-sentinel closed itself, because its findings
   were gone, no longer counts as declined. If the findings come back, for
   example when an ignore rule ends, a new pull request opens. Pull requests

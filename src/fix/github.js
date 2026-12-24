@@ -5,6 +5,8 @@
  */
 /** The line that marks the commits this tool makes, so it can tell them from other people's. */
 export const TRAILER = 'Made-by: stack-sentinel';
+/** Pages of 100 open pull requests read at most: 2000 is more than any repository keeps open. */
+const MAX_PAGES = 20;
 
 export function githubProvider({ apiUrl = 'https://api.github.com', repository, token, timeoutSeconds = 30, fetchImpl = fetch }) {
   const [owner, repo] = repository.split('/');
@@ -90,12 +92,23 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       return Buffer.from(content, 'base64').toString('utf8');
     },
 
-    /** Pull requests, open and closed, whose branch starts with `prefix`. */
-    async findPullRequests(prefix) {
-      const prs = await call('GET', '/pulls?state=all&sort=updated&direction=desc&per_page=100');
-      return prs
-        .filter((pr) => pr.head?.ref?.startsWith(prefix) && pr.head.repo?.full_name === `${owner}/${repo}`)
-        .map((pr) => ({ id: pr.number, nodeId: pr.node_id, branch: pr.head.ref, state: state(pr), title: pr.title, body: pr.body ?? '', url: pr.html_url }));
+    /**
+     * The open pull requests whose branch starts with `prefix`, however many there are, and
+     * the closed ones of `branches`: asked for by branch, so a busy repository cannot push
+     * them out of the list.
+     */
+    async findPullRequests(prefix, branches = []) {
+      const found = new Map();
+      const add = (prs) => {
+        for (const pr of prs) if (pr.head?.ref?.startsWith(prefix) && pr.head.repo?.full_name === `${owner}/${repo}`) found.set(pr.number, pr);
+      };
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const prs = await call('GET', `/pulls?state=open&per_page=100&page=${page}`);
+        add(prs);
+        if (prs.length < 100) break;
+      }
+      for (const branch of branches) add(await call('GET', `/pulls?state=closed&head=${encodeURIComponent(`${owner}:${branch}`)}&sort=updated&direction=desc&per_page=100`));
+      return [...found.values()].map((pr) => ({ id: pr.number, nodeId: pr.node_id, branch: pr.head.ref, state: state(pr), title: pr.title, body: pr.body ?? '', url: pr.html_url }));
     },
 
     /**

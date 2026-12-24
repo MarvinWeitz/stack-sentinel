@@ -338,17 +338,39 @@ test('a pull request whose branch has someone else\'s commits is not changed, an
 });
 
 test('GitHub: finds this repository\'s pull requests by branch, and explains a refused pull request', async () => {
-  const { impl } = fakeFetch([
-    ['GET', /\/pulls\?state=all/, [
+  const open = (number, ref, repo = 'o/r') => ({ number, state: 'open', title: 't', body: 'b', html_url: `u${number}`, head: { ref, repo: { full_name: repo } } });
+  // 150 open pull requests of other people, then the tool's own on the second page
+  const others = Array.from({ length: 150 }, (_, i) => open(100 + i, `feature/${i}`));
+  const { impl, seen } = fakeFetch([
+    ['GET', /\/pulls\?state=open&per_page=100&page=1$/, others.slice(0, 100)],
+    ['GET', /\/pulls\?state=open&per_page=100&page=2$/, [...others.slice(100), open(5, 'stack-sentinel/node'), open(3, 'stack-sentinel/ui5', 'fork/r')]],
+    ['GET', /\/pulls\?state=closed&head=o%3Astack-sentinel%2Fui5&/, [
       { number: 2, state: 'closed', merged_at: null, title: 't', body: null, html_url: 'u2', head: { ref: 'stack-sentinel/ui5', repo: { full_name: 'o/r' } } },
-      { number: 3, state: 'open', title: 't', body: 'b', html_url: 'u3', head: { ref: 'stack-sentinel/ui5', repo: { full_name: 'fork/r' } } },
-      { number: 4, state: 'open', title: 't', body: 'b', html_url: 'u4', head: { ref: 'feature', repo: { full_name: 'o/r' } } },
     ]],
     ['POST', /\/pulls$/, { message: 'GitHub Actions is not permitted to create or approve pull requests.' }, 403],
   ]);
   const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
-  assert.deepEqual(await gh.findPullRequests('stack-sentinel/'), [{ id: 2, nodeId: undefined, branch: 'stack-sentinel/ui5', state: 'closed', title: 't', body: '', url: 'u2' }]);
+  assert.deepEqual(await gh.findPullRequests('stack-sentinel/', ['stack-sentinel/ui5']), [
+    { id: 5, nodeId: undefined, branch: 'stack-sentinel/node', state: 'open', title: 't', body: 'b', url: 'u5' },
+    { id: 2, nodeId: undefined, branch: 'stack-sentinel/ui5', state: 'closed', title: 't', body: '', url: 'u2' },
+  ]);
+  assert.equal(seen.filter(([m, u]) => m === 'GET' && u.includes('state=open')).length, 2);
   await assert.rejects(gh.createPullRequest({ branch: 'b', baseBranch: 'main', title: 't', body: '' }), /HTTP 403: GitHub Actions is not permitted.*Allow GitHub Actions to create and approve pull requests/);
+});
+
+test('Azure DevOps: finds the active pull requests page by page, and the closed ones by branch', async () => {
+  const pr = (id, branch, status = 'active') => ({ pullRequestId: id, sourceRefName: `refs/heads/${branch}`, status, title: 't', description: 'b' });
+  const { impl } = fakeFetch([
+    ['GET', /\/pullrequests\?searchCriteria\.status=active&\$top=100&\$skip=0&/, { value: Array.from({ length: 100 }, (_, i) => pr(100 + i, `feature/${i}`)) }],
+    ['GET', /\/pullrequests\?searchCriteria\.status=active&\$top=100&\$skip=100&/, { value: [pr(5, 'stack-sentinel/node')] }],
+    ['GET', /searchCriteria\.sourceRefName=refs%2Fheads%2Fstack-sentinel%2Fui5/, { value: [pr(2, 'stack-sentinel/ui5', 'abandoned')] }],
+    ['GET', /\/repositories\/r\?/, { webUrl: 'https://dev.azure.com/org/P/_git/r' }],
+  ]);
+  const az = azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: impl });
+  assert.deepEqual((await az.findPullRequests('stack-sentinel/', ['stack-sentinel/ui5'])).map((p) => [p.id, p.state, p.url]), [
+    [5, 'open', 'https://dev.azure.com/org/P/_git/r/pullrequest/5'],
+    [2, 'closed', 'https://dev.azure.com/org/P/_git/r/pullrequest/2'],
+  ]);
 });
 
 test('Azure DevOps: pushes a new branch from the base, and a commit on top of an open one', async () => {

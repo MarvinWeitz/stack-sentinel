@@ -179,7 +179,7 @@ export async function openPullRequests(report, root, {
   const inRepo = (file) => (prefix ? `${prefix}/${file}` : file);
   const groups = planFixes(report.findings, { fixOn, only });
   const baseBranch = await provider.defaultBranch();
-  const existing = await provider.findPullRequests(branchPrefix);
+  const existing = await provider.findPullRequests(branchPrefix, groups.map((g) => `${branchPrefix}${g.id}`));
   const results = [];
 
   // A pull request whose findings are gone is closed, but only when its check ran cleanly:

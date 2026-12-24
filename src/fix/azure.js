@@ -68,10 +68,21 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
 
     readFile,
 
-    async findPullRequests(prefix) {
-      const prs = await call('GET', '/pullrequests?searchCriteria.status=all&$top=100');
-      return Promise.all(prs.value
-        .filter((pr) => pr.sourceRefName.startsWith(heads(prefix)))
+    /** The active pull requests whose branch starts with `prefix`, and all of `branches`, asked for by branch. */
+    async findPullRequests(prefix, branches = []) {
+      const found = new Map();
+      const add = (prs) => {
+        for (const pr of prs) if (pr.sourceRefName.startsWith(heads(prefix))) found.set(pr.pullRequestId, pr);
+      };
+      for (let page = 0; page < 20; page++) {
+        const prs = (await call('GET', `/pullrequests?searchCriteria.status=active&$top=100&$skip=${page * 100}`)).value;
+        add(prs);
+        if (prs.length < 100) break;
+      }
+      for (const branch of branches) {
+        add((await call('GET', `/pullrequests?searchCriteria.status=all&searchCriteria.sourceRefName=${encodeURIComponent(heads(branch))}&$top=100`)).value);
+      }
+      return Promise.all([...found.values()]
         .map(async (pr) => ({
           id: pr.pullRequestId, branch: pr.sourceRefName.replace(/^refs\/heads\//, ''), state: state(pr),
           title: pr.title, body: pr.description ?? '', url: await webUrl(pr.pullRequestId),
