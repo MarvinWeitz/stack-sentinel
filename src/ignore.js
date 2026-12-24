@@ -82,6 +82,15 @@ function matches(rule, f) {
   return !rule.advisory;
 }
 
+/** Would this expired rule still cover finding `f`, which is now reported? Findings that are fine do not count. */
+function reportedAgain(rule, f) {
+  if (f.source === 'check' || f.severity === 'ok') return false;
+  if (!rule.advisory) return matches(rule, f);
+  return (!rule.check || rule.check === f.check) && (f.details?.advisories ?? []).some((a) => namesAdvisory(rule, a))
+    && (!rule.package || rule.package === packageOf(f)) && (!rule.version || rule.version === f.version)
+    && (!rule.file || new RegExp(rule.file).test(f.file ?? ''));
+}
+
 /**
  * For the npm-audit check, which leaves out ignored advisories one at a time, so that a
  * package is judged by the advisories that remain: the rule that ignores an advisory against
@@ -118,9 +127,16 @@ export function applyIgnores(findings, { active, expired }, { ran, failed }) {
     used.add(rule.index);
     ignored.push({ ...finding, ignoredBy: { ...(rule.reason ? { reason: rule.reason } : {}), ...(rule.until ? { until: rule.until } : {}) } });
   }
-  const note = (rule, message) => ({ check: 'ignore', severity: 'info', source: 'config', message, action: `Remove the rule from "ignore" in the config file${rule.until ? ', or move its date' : ''}` });
+  const note = (rule, message, canMove = Boolean(rule.until)) => ({ check: 'ignore', severity: 'info', source: 'config', message, action: `Remove the rule from "ignore" in the config file${canMove ? ', or move its date' : ''}` });
+  const ended = (r) => {
+    const text = `The ignore rule for ${describeRule(r)} ended on ${r.until}${r.reason ? ` (${r.reason})` : ''}`;
+    if (kept.some((f) => reportedAgain(r, f))) return note(r, `${text}, so what it matches is reported again.`);
+    // with a check that failed to run, nobody can tell whether the rule still matches something
+    if (r.check ? ran.includes(r.check) && !failed.has(r.check) : failed.size === 0) return note(r, `${text}, and it matches no finding.`, false);
+    return note(r, `${text}.`);
+  };
   const notes = [
-    ...expired.map((r) => note(r, `The ignore rule for ${describeRule(r)} ended on ${r.until}${r.reason ? ` (${r.reason})` : ''}, so what it matches is reported again.`)),
+    ...expired.map(ended),
     ...active.filter((r) => !used.has(r.index) && (r.check ? ran.includes(r.check) && !failed.has(r.check) : failed.size === 0))
       .map((r) => note(r, `The ignore rule for ${describeRule(r)} matches no finding.`)),
   ];
