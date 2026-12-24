@@ -78,8 +78,8 @@ config, default. `--show-config` prints every setting, its value and where it ca
 | Webhook secret | Settings, Secrets and variables, Actions, Secrets: `SENTINEL_WEBHOOK_URL` | Pipeline, Edit, Variables: `SENTINEL_WEBHOOK_URL`, "Keep this value secret" |
 | Other settings | Same page, Variables tab: `SENTINEL_<KEY>`; organization variables apply to all repositories | Same Variables dialog |
 | Fix pull requests | Variable `SENTINEL_FIX_MODE` = `pr`, and Settings, Actions, General, Workflow permissions: "Allow GitHub Actions to create and approve pull requests" | Variable `SENTINEL_FIX_MODE` = `pr`, and Project settings, Repositories, the repository, Security, the project's build service: "Contribute" and "Contribute to pull requests" |
-| Checks on fix pull requests | Secret `SENTINEL_FIX_TOKEN`: a fine-grained token for this repository with Contents and Pull requests read and write (add Workflows to let it update workflow files) | Nothing to do |
-| Dashboard | Variable `SENTINEL_DASHBOARD_ENABLED` = `true` (the example already has `issues: write`) | Same variable, and the build service needs "Edit work items in this node" on the area path |
+| Checks on fix pull requests | Secret `SENTINEL_FIX_TOKEN`: a fine-grained token for this repository with Contents and Pull requests read and write (add Workflows to let it update workflow files, and Issues when the dashboard is on) | Nothing to do |
+| Dashboard | Variable `SENTINEL_DASHBOARD_ENABLED` = `true` (it switches the example to its `fix` job, which has `issues: write`) | Same variable, and the build service needs "Edit work items in this node" on the area path |
 | Heartbeat | Secret `SENTINEL_HEARTBEAT_URL`, one address per project at a service that alerts on a missing ping | Secret variable with the same name |
 
 The pipeline examples run Mondays 06:17 UTC; nothing else needs scheduling.
@@ -96,6 +96,9 @@ The pipeline examples run Mondays 06:17 UTC; nothing else needs scheduling.
 | Workflow files left out of a fix | Changing `.github/workflows/` needs a token with the Workflows permission. |
 | Schedule stopped on GitHub | GitHub disables schedules in public repositories after 60 days without activity. Re-enable it in the Actions tab. |
 | An unknown check id | `stack-sentinel --list-checks` prints the valid ids. |
+| "is not a setting; did you mean …" | A key in the config file is misspelled (exit code `2`), or a `SENTINEL_` variable is (a warning). Use the name the message suggests. |
+| The "Install stack-sentinel" step fails | npx could not install the package: check `SENTINEL_SOURCE` and the build agent's access to the npm registry. |
+| "Cannot reach …" behind a company proxy | Set `NODE_USE_ENV_PROXY` = `1` next to `HTTPS_PROXY`; Node.js ignores the proxy without it. |
 
 ## Ignoring a finding
 

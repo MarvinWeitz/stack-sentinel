@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SETTINGS, describeSettings, envName, resolveSettings } from '../src/settings.js';
+import { SETTINGS, describeSettings, envName, resolveSettings, unknownConfigKeys, unknownEnvNames } from '../src/settings.js';
 
 test('flag beats environment beats config beats default', () => {
   const r = (sources) => resolveSettings(sources);
@@ -83,4 +83,30 @@ test('shared config: content that is not a setting is merged, secrets are never 
   // lists are replaced, not combined
   const own = [{ name: 'own', url: 'https://b' }];
   assert.deepEqual(resolveSettings({ shared, config: { ui5: { probes: own } } }).values.ui5.probes, own);
+});
+
+test('choices are read without surrounding spaces and in any letter case', () => {
+  const r = resolveSettings({ env: { SENTINEL_FAIL_ON: ' Warn ', SENTINEL_FIX_MODE: 'PR\n', SENTINEL_HEARTBEAT_METHOD: 'get' } }).values;
+  assert.equal(r.failOn, 'warn');
+  assert.equal(r.fix.mode, 'pr');
+  assert.equal(r.heartbeatMethod, 'GET');
+  assert.throws(() => resolveSettings({ env: { SENTINEL_FAIL_ON: 'sometimes' } }), /expected one of/);
+});
+
+test('config keys that are not settings are named, with the setting that was probably meant', () => {
+  assert.deepEqual(unknownConfigKeys({ failOn: 'warn', ui5: { warnDays: 1, probes: [] }, ignore: [], sharedConfig: 'x', $schema: 'y', '//': 'note' }), []);
+  const problems = unknownConfigKeys({ failon: 'never', skipCheck: ['ui5-version'], ui5: { warnday: 3 }, fix: 'pr', webhook: 'https://x', colour: 'red' });
+  assert.deepEqual(problems, [
+    '"failon" is not a setting; did you mean "failOn"?',
+    '"skipCheck" is not a setting; did you mean "skipChecks"?',
+    '"ui5.warnday" is not a setting; did you mean "ui5.warnDays"?',
+    '"fix" must be an object with settings such as "fix.mode".',
+    '"webhook" is not read from a config file, because it is a credential. Set SENTINEL_WEBHOOK_URL instead.',
+    '"colour" is not a setting.',
+  ]);
+});
+
+test('SENTINEL_ variables that are not settings are named; the pipeline\'s own and empty ones are not', () => {
+  const env = { SENTINEL_FAIL_ONN: 'x', SENTINEL_SOURCE: 'a', SENTINEL_PATH: '.', SENTINEL_FAIL_ON: 'warn', SENTINEL_EMPTY: '', OTHER: '1' };
+  assert.deepEqual(unknownEnvNames(env), ['SENTINEL_FAIL_ONN is not a setting; did you mean SENTINEL_FAIL_ON?']);
 });

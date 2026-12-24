@@ -54,10 +54,10 @@ enter the queue without a second person. Everyone else's need a review.
 
 ## Commit messages
 
-Use [Conventional Commits](https://www.conventionalcommits.org/), for example
-`feat: add cap-version check` or `fix(npm-audit): ignore dev dependencies`.
-Keep each pull request to one topic; it is squashed into a single commit when
-merged.
+Write the subject as an imperative sentence in plain words, for example
+`Add the cap-version check` or `Leave dev dependencies out of npm-audit`. The
+body says why. Keep each pull request to one topic; it is squashed into a
+single commit when merged.
 
 ## License
 

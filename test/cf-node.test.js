@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { evaluate, nodeModules, parseBuildpackManifest, readList } from '../src/checks/cf-node.js';
+import { buildpacksOf, evaluate, nodeModules, parseBuildpackManifest, readList } from '../src/checks/cf-node.js';
 import { scan } from '../src/cli.js';
 
 const fixture = (p) => fileURLToPath(new URL(`./fixtures/${p}`, import.meta.url));
@@ -35,6 +37,24 @@ test('finds the Node.js modules of an mta.yaml and the apps of a manifest.yml', 
   const apps = nodeModules(await readFile(fixture('cf-app/tools/manifest.yml'), 'utf8'), types);
   assert.deepEqual(apps.map((a) => [a.name, a.path, a.exact]), [['demo-api', 'api', false], ['demo-static', 'missing', true]]);
   assert.deepEqual(nodeModules('applications:\n  - name: py\n    buildpacks:\n      - python_buildpack\n', types), []);
+});
+
+test('an app with several buildpacks counts as Node.js when any of them is the Node.js one', () => {
+  const app = (buildpacks) => `applications:\n  - name: api\n    path: api\n${buildpacks}`;
+  for (const text of [
+    '    buildpacks:\n      - https://github.com/cloudfoundry/apt-buildpack\n      - nodejs_buildpack\n',
+    '    buildpacks:\n    - apt_buildpack\n    - nodejs_buildpack\n',
+    '    buildpacks: [apt_buildpack, nodejs_buildpack]\n',
+    '    buildpack: nodejs_buildpack\n',
+  ]) assert.deepEqual(nodeModules(app(text), types).map((a) => [a.name, a.exact]), [['api', false]], text);
+  assert.deepEqual(nodeModules(app('    buildpacks:\n      - nodejs_buildpack\n      - python_buildpack\n'), types).length, 1);
+  assert.deepEqual(nodeModules(app('    buildpacks:\n      - python_buildpack\n'), types), []);
+  assert.deepEqual(buildpacksOf('buildpacks:\n  - a # first\n  - "b"\nmemory: 1G\n'), ['a', 'b']);
+});
+
+test('mta.yaml modules written as flow maps or with a wider gap after the dash are read', () => {
+  const yaml = 'modules:\n  - { name: srv, type: nodejs, path: gen/srv }\n  -   name: router\n      type: approuter.nodejs\n      path: router\n';
+  assert.deepEqual(nodeModules(yaml, types).map((m) => [m.name, m.path]), [['srv', 'gen/srv'], ['router', 'router']]);
 });
 
 test('error when the range matches nothing the buildpack ships', () => {
@@ -120,4 +140,29 @@ test('loads the manifest from a URL as text, and a manifest without Node.js fail
     fetchTextImpl: async () => 'language: nodejs\n',
   });
   assert.match(broken.findings[0].message, /Check failed to run: the buildpack manifest lists no Node\.js versions/);
+});
+
+test('the other places that set Node.js for a Cloud Foundry app follow the line the buildpack ships', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-align-'));
+  try {
+    await writeFile(join(root, 'mta.yaml'), 'modules:\n  - name: srv\n    type: nodejs\n    path: .\n');
+    await writeFile(join(root, 'package.json'), '{\n  "name": "a",\n  "engines": {\n    "node": "^22"\n  }\n}\n');
+    await writeFile(join(root, '.nvmrc'), '22\n');
+    await writeFile(join(root, 'Dockerfile'), 'FROM node:24-alpine\n');
+    // Node.js 26 is the newest long-term support line by then, but the buildpack ships 22 and 24
+    const later = new Date('2026-12-01T00:00:00Z');
+    const report = await scan({
+      root, now: later,
+      config: { checks: ['node-version', 'cf-node-version'], node: { feed: fixture('node-schedule.json') }, cf: { feed: fixture('buildpack-manifest.yml') } },
+    });
+    const node = report.findings.filter((f) => f.check === 'node-version');
+    assert.deepEqual(node.map((f) => [f.file, f.details.recommended ?? null, f.fix?.to ?? null, f.action]), [
+      ['.nvmrc', '24', '24', 'Change it to "24", the newest line the Cloud Foundry buildpack ships'],
+      ['package.json', '24', '^24', 'Set "engines.node" to "^24", the newest line the Cloud Foundry buildpack ships'],
+      ['Dockerfile', null, null, 'Keep Node.js 24, the newest line the Cloud Foundry buildpack ships, until it ships a newer one'],
+    ]);
+    assert.equal(node[0].recommendation, 'Node.js 24 is supported until 2028-04-30');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

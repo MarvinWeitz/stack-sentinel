@@ -32,7 +32,7 @@ export const SETTINGS = [
   { key: 'scan.maxDepth', type: 'int', flag: 'max-depth', default: 8, desc: 'How many folder levels deep to scan' },
   { key: 'notify.maxFindings', type: 'int', default: 25, desc: 'Most findings listed in one Teams card' },
   { key: 'minReleaseAgeDays', type: 'int', default: 0,
-    desc: 'Recommend and move to UI5 patches and npm packages only once they were published this many days ago; 0 turns it off' },
+    desc: 'Recommend and move to UI5 patches and npm packages only once they were published this many days ago, and to a Node.js line once it has been in long-term support that long; 0 turns it off' },
   { key: 'dashboard.enabled', type: 'bool', default: false,
     desc: 'Keep one issue (GitHub) or work item (Azure DevOps) up to date with the latest report, open fix pull requests and ignored findings' },
   { key: 'dashboard.title', type: 'string', default: 'stack-sentinel: {project}', desc: 'Title of the dashboard ({project} is the project name)' },
@@ -109,8 +109,8 @@ export const SETTINGS = [
   { key: 'license.lockfilePattern', type: 'regex', default: '(^|/)(package-lock|npm-shrinkwrap)\\.json$',
     desc: 'Lockfiles whose installed packages\' licenses are checked (regex on the relative path)' },
   { key: 'license.deny', type: 'list',
-    default: ['AGPL-1.0', 'AGPL-3.0', 'GPL-1.0', 'GPL-2.0', 'GPL-3.0', 'SSPL-1.0', 'EUPL-1.1', 'EUPL-1.2', 'OSL-3.0'],
-    desc: 'SPDX license ids that are errors (strong copyleft by default; -only and -or-later variants match; replaces the default list)' },
+    default: ['AGPL-1.0', 'AGPL-3.0', 'GPL-1.0', 'GPL-2.0', 'GPL-3.0', 'SSPL-1.0', 'EUPL-1.0', 'EUPL-1.1', 'EUPL-1.2', 'OSL-1.0', 'OSL-1.1', 'OSL-2.0', 'OSL-2.1', 'OSL-3.0'],
+    desc: 'SPDX license ids that are errors (strong copyleft by default; -only and -or-later variants match, and so do names like GPLv3; replaces the default list)' },
   { key: 'license.allow', type: 'list', default: [],
     desc: 'SPDX license ids that are allowed; when set, any other license is a warning (default: everything not denied)' },
   { key: 'license.unknown', type: 'enum', values: LEVELS, default: 'info',
@@ -158,8 +158,11 @@ function coerce(def, raw, where) {
       if (def.values && list.some((v) => !def.values.includes(v))) fail(`a list of ${def.values.join(', ')}`);
       return list;
     }
-    case 'enum':
-      return def.values.includes(raw) ? raw : fail(`one of ${def.values.join(', ')}`);
+    case 'enum': {
+      // pipeline variables often carry a stray space, and "Warn" or "pr " should not stop a run
+      const match = typeof raw === 'string' && def.values.find((v) => v.toLowerCase() === raw.trim().toLowerCase());
+      return match ?? fail(`one of ${def.values.join(', ')}`);
+    }
     case 'regex':
       try {
         new RegExp(raw);
@@ -222,6 +225,78 @@ export function resolveSettings({ cli = {}, env = {}, config = {}, shared = {} }
     sources[def.key] = source;
   }
   return { values, sources };
+}
+
+// Config content that is read, but is not a setting in the table above.
+const EXTRA_KEYS = ['ignore', 'sharedConfig', 'ui5.probes'];
+// Environment variables the pipeline examples use themselves, not settings of the tool.
+const PIPELINE_ENV = ['SENTINEL_SOURCE', 'SENTINEL_PATH', 'SENTINEL_CONFIG', 'SENTINEL_SHARED_CONFIG'];
+
+function distance(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const next = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = row[j];
+      row[j] = next;
+    }
+  }
+  return row[b.length];
+}
+
+/** The closest of `names` to `name`, if it is close enough to be a typo. */
+function closest(name, names) {
+  const lower = name.toLowerCase();
+  let best;
+  let bestScore = 3;
+  for (const n of names) {
+    const score = n.toLowerCase() === lower ? 0 : distance(lower, n.toLowerCase());
+    if (score < bestScore) [best, bestScore] = [n, score];
+  }
+  return best;
+}
+
+/**
+ * Keys in a config object that the tool does not read, as messages. Keys starting with
+ * "$" or "//" (such as "$schema" or a "//" comment) are allowed.
+ */
+export function unknownConfigKeys(config) {
+  const known = [...SETTINGS.map((d) => d.key), ...EXTRA_KEYS];
+  const problems = [];
+  const walk = (obj, prefix) => {
+    for (const [k, v] of Object.entries(obj)) {
+      if (k.startsWith('$') || k.startsWith('//')) continue;
+      const key = prefix + k;
+      const def = SETTINGS.find((d) => d.key === key);
+      if (def?.noConfig) {
+        problems.push(`"${key}" is not read from a config file, because it is a credential. Set ${envName(def)} instead.`);
+      } else if (def || EXTRA_KEYS.includes(key)) {
+        continue;
+      } else if (known.some((n) => n.startsWith(`${key}.`))) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, `${key}.`);
+        else problems.push(`"${key}" must be an object with settings such as "${known.find((n) => n.startsWith(`${key}.`))}".`);
+      } else {
+        const guess = closest(key, known.filter((n) => !SETTINGS.find((d) => d.key === n)?.noConfig));
+        problems.push(`"${key}" is not a setting${guess ? `; did you mean "${guess}"?` : '.'}`);
+      }
+    }
+  };
+  if (config && typeof config === 'object' && !Array.isArray(config)) walk(config, '');
+  return problems;
+}
+
+/** SENTINEL_ environment variables that are not settings, as messages. */
+export function unknownEnvNames(env) {
+  const names = SETTINGS.map(envName);
+  return Object.keys(env)
+    .filter((n) => n.startsWith('SENTINEL_') && !names.includes(n) && !PIPELINE_ENV.includes(n) && isSet(env[n]))
+    .sort()
+    .map((n) => {
+      const guess = closest(n, names);
+      return `${n} is not a setting${guess ? `; did you mean ${guess}?` : '.'}`;
+    });
 }
 
 /** Lines for --show-config. Secrets are masked. */

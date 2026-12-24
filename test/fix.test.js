@@ -6,11 +6,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scan } from '../src/cli.js';
 import { applyFix } from '../src/fix/edits.js';
-import { githubProvider } from '../src/fix/github.js';
+import { TRAILER, githubProvider } from '../src/fix/github.js';
 import { azureProvider } from '../src/fix/azure.js';
 import { applyFixes, detectProvider, openPullRequests } from '../src/fix/index.js';
-import { refreshLockfiles } from '../src/fix/npm.js';
-import { applyGroup, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
+import { forCmd, npm, refreshLockfiles } from '../src/fix/npm.js';
+import { NOT_UTF8, applyGroup, fitBody, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
 import { teamsPayload } from '../src/notifiers/webhook.js';
 import { resolveSettings } from '../src/settings.js';
 
@@ -89,6 +89,18 @@ test('applies a group to the files as given and reports what did not apply', asy
   assert.match(body, /\| `ui5\.yaml` \| `1\.120\.51` → `1\.148\.12` \|/);
   assert.match(body, /UI5 1\.148 is in long-term maintenance until 2027-09-30\./);
   assert.match(body, /<!-- stack-sentinel-fix: ui5 1\.148\.12 -->$/);
+  // advisory titles in findings are other people's text: they notify no one
+  const titled = { file: 'package-lock.json', finding: { message: 'lodash 4.17.20 has 1 advisory: Reported by @octocat, see #123, in @sap/cds.', version: '4.17.20', fix: { to: '4.17.21' } } };
+  assert.match(pullRequestBody(group, [titled], report), /Reported by @\u200boctocat, see #\u200b123, in @sap\/cds\./);
+});
+
+test('a path that leads out of the scanned folder is never changed, as a lockfile can name one', async () => {
+  const change = (file) => ({ file, finding: { fix: { kind: 'npm-dependency', name: 'a', from: '1.0.0', to: '1.0.5' } } });
+  const read = async () => '{"dependencies":{"a":"1.0.0"}}';
+  const { files, applied, skipped } = await applyGroup({ changes: [change('../other/package.json'), change('/etc/package.json'), change('C:/x/package.json'), change('a/../../package.json'), change('a/package.json')] }, read);
+  assert.deepEqual([...files.keys()], ['a/package.json']);
+  assert.equal(applied.length, 1);
+  assert.deepEqual([...new Set(skipped.map((s) => s.reason))], ['it is outside the scanned folder']);
 });
 
 test('unneeded npm overrides become their own group', async () => {
@@ -115,6 +127,26 @@ test('fix mode "apply" changes the scanned files', async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a file that is not UTF-8 text is left as it is, so its umlauts are not damaged', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sentinel-latin1-'));
+  try {
+    await cp(fixture('app'), dir, { recursive: true });
+    const html = (await readFile(join(dir, 'webapp/index.html'), 'utf8')).replace('<body></body>', '<body>Grüße</body>');
+    const latin1 = Buffer.from(html, 'latin1');
+    await writeFile(join(dir, 'webapp/index.html'), latin1);
+    const report = await scan({ root: dir, now, config: ui5Config, fetchJsonImpl: offline });
+    const [result] = await applyFixes(report, dir, { fixOn: 'info' });
+    assert.deepEqual(result.files, ['ui5.yaml']);
+    assert.deepEqual(result.skipped, ['webapp/index.html: it is not UTF-8 text, and changing it would damage its other characters']);
+    assert.deepEqual(await readFile(join(dir, 'webapp/index.html')), latin1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  // the same file read from GitHub
+  const { impl } = fakeFetch([['GET', /\/contents\//, { type: 'file', size: 6, encoding: 'base64', content: Buffer.from('Grüße', 'latin1').toString('base64') }]]);
+  assert.equal(await githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl }).readFile('main', 'index.html'), NOT_UTF8);
 });
 
 // ---------- pull requests ----------
@@ -202,6 +234,67 @@ test('closes a pull request whose findings are gone, unless its check did not ru
   }
 });
 
+test('a pull request the tool closed itself does not count as declined when its findings return', async () => {
+  const report = await ui5Report('app');
+  const provider = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(provider));
+  const gone = { ...report, findings: [], checks: { run: ['ui5-version'], skipped: [] } };
+  assert.deepEqual((await openPullRequests(gone, fixture('app'), opts(provider))).map((r) => r.action), ['closed']);
+  assert.equal(readMarker(provider.prs[0].body), null);
+  // the finding is back, for example because an ignore rule ended
+  assert.deepEqual((await openPullRequests(report, fixture('app'), opts(provider))).map((r) => r.action), ['created']);
+});
+
+test('the scans of two folders of one repository leave each other\'s pull requests alone', async () => {
+  const report = await ui5Report('app');
+  const other = () => ({ id: 9, branch: 'stack-sentinel/ui5', state: 'open', title: 'Update UI5', url: 'https://pr/9',
+    body: '<!-- stack-sentinel-fix: ui5 1.148.11 -->\n<!-- stack-sentinel-folder: apps/b -->' });
+  // the branch is taken by the other scan: said, and not written
+  const provider = fakeProvider(await appFiles(), [other()]);
+  const [skipped] = await openPullRequests(report, fixture('app'), opts(provider));
+  assert.equal(skipped.action, 'skipped');
+  assert.match(skipped.reason, /stack-sentinel\/ui5 has an open pull request from the scan of apps\/b; give each scan its own fix\.branchPrefix/);
+  assert.equal(provider.calls.length, 0);
+  // and its findings being gone here does not close it
+  const clean = { project: 'p', toolVersion: '0', checks: { run: ['ui5-version'], skipped: [] }, findings: [] };
+  assert.deepEqual(await openPullRequests(clean, fixture('app'), opts(fakeProvider({}, [other()]))), []);
+  // a pull request says which folder's scan it belongs to
+  const own = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(own));
+  assert.match(own.prs[0].body, /\n<!-- stack-sentinel-folder: test\/fixtures\/app -->$/);
+});
+
+test('a description too long for the platform is cut at a line, keeping its markers and closing a code block', () => {
+  const body = ['intro', '```', ...Array.from({ length: 500 }, (_, i) => `line ${i}`), '```', '---', '<!-- stack-sentinel-fix: ui5 1.148.12 -->', '<!-- stack-sentinel-folder: . -->'].join('\n');
+  assert.equal(fitBody(body, body.length), body);
+  const cut = fitBody(body, 1000);
+  assert.ok(cut.length <= 1000, cut.length);
+  assert.match(cut, /^intro\n```\nline 0\n/);
+  assert.match(cut, /\nline \d+\n```\n\n… The rest is cut to fit the length the platform allows; the JSON report has all of it\.\n<!-- stack-sentinel-fix: ui5 1\.148\.12 -->\n<!-- stack-sentinel-folder: \. -->$/);
+  assert.equal(readMarker(cut), 'ui5 1.148.12');
+});
+
+test('release notes that would make a description too long are left as links', async () => {
+  const finding = {
+    check: 'npm-audit', severity: 'error', file: 'package-lock.json', version: '1.0.0', message: 'a 1.0.0 is vulnerable.',
+    fix: { kind: 'npm-audit', name: 'a', to: '1.0.5' },
+  };
+  const lock = (v) => `${JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: v } } })}\n`;
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-long-'));
+  await mkdir(join(root, '.git'));
+  const provider = { ...fakeProvider({ 'package.json': '{}\n', 'package-lock.json': lock('1.0.0') }), maxBody: 3000 };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('1.0.5')); };
+  const fetchJson = async (url) => (url.includes('registry') ? { repository: 'github:o/a' }
+    : [1, 2, 3, 4, 5].map((p) => ({ tag_name: `v1.0.${p}`, body: 'x '.repeat(1400), html_url: `https://github.com/o/a/releases/v1.0.${p}` })));
+  const report = { project: 'p', toolVersion: '1', findings: [finding], checks: { run: ['npm-audit'] } };
+  await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm, fetchJson, registry: 'https://registry' });
+  await rm(root, { recursive: true });
+  const { body } = provider.prs[0];
+  assert.ok(body.length <= 3000, body.length);
+  assert.doesNotMatch(body, /<details>/);
+  assert.match(body, /\[Release notes\]\(https:\/\/redirect\.github\.com\/o\/a\/releases\)/);
+});
+
 test('opens no more than fix.maxPullRequests, and skips a group whose changes do not apply', async () => {
   const report = await ui5Report('app');
   const full = fakeProvider(await appFiles(), [{ id: 1, branch: 'stack-sentinel/other', state: 'open', title: 'x', body: '', url: 'https://pr/1' }]);
@@ -246,23 +339,120 @@ test('GitHub: commits through the Git data API and force-moves the branch onto t
   ]);
   const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
   assert.equal(await gh.writeBranch('stack-sentinel/ui5', 'main', new Map([['ui5.yaml', 'x']]), 'Update UI5'), 'updated');
-  assert.deepEqual(seen.find(([m, u]) => m === 'POST' && u.endsWith('/git/commits'))[2], { message: 'Update UI5', tree: 'newtree', parents: ['base'] });
+  assert.deepEqual(seen.find(([m, u]) => m === 'POST' && u.endsWith('/git/commits'))[2], { message: `Update UI5\n\n${TRAILER}`, tree: 'newtree', parents: ['base'] });
   assert.deepEqual(seen.at(-1)[2], { sha: 'new', force: true });
   assert.equal(seen[0][3].authorization, 'Bearer t');
 });
 
-test('GitHub: finds this repository\'s pull requests by branch, and explains a refused pull request', async () => {
+test('GitHub: a file over 1 MB, which the contents API sends without content, is read as a blob', async () => {
+  const big = `${JSON.stringify({ lockfileVersion: 3, packages: { '': {} }, pad: 'x'.repeat(1100000) })}\n`;
   const { impl } = fakeFetch([
-    ['GET', /\/pulls\?state=all/, [
+    ['GET', /\/contents\/package-lock\.json\?ref=main$/, { type: 'file', size: big.length, encoding: 'none', content: '', sha: 'blob1' }],
+    ['GET', /\/contents\/ui5\.yaml\?ref=main$/, { type: 'file', size: 3, encoding: 'base64', content: Buffer.from('a: 1').toString('base64'), sha: 'blob2' }],
+    ['GET', /\/git\/blobs\/blob1$/, { encoding: 'base64', content: Buffer.from(big).toString('base64') }],
+  ]);
+  const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
+  assert.equal(await gh.readFile('main', 'package-lock.json'), big);
+  assert.equal(await gh.readFile('main', 'ui5.yaml'), 'a: 1');
+});
+
+test('npm audit: a lockfile that cannot be read leaves the raised range out too, so "npm ci" still works', async () => {
+  const audit = { file: 'package-lock.json', finding: { fix: { kind: 'npm-audit', name: 'a', to: '2.0.5' } } };
+  const raise = { file: 'package.json', finding: { fix: { kind: 'npm-dependency', name: 'a', from: '2.0.0', to: '2.0.5' } } };
+  const read = async (f) => ({ 'package-lock.json': '' }[f] ?? null);
+  const run = async () => { throw new Error('npm must not run'); };
+  const done = await refreshLockfiles({ lockfile: 'audit', changes: [audit, raise] }, new Map([['package.json', '{"dependencies":{"a":"2.0.5"}}']]), read, { run });
+  assert.equal(done.files.size, 0);
+  assert.deepEqual(done.skipped, [{ file: 'package-lock.json', reason: 'it could not be read as JSON' }]);
+  assert.deepEqual(done.unfixed, [audit, raise]);
+});
+
+test('GitHub: the branch of an open pull request with someone else\'s commits is left as it is', async () => {
+  const commit = (message, parents = ['p']) => ({ commit: { message }, parents });
+  const branchWith = (commits, aheadBy = commits.length) => fakeFetch([
+    ['GET', /\/git\/ref\/heads\/main$/, { object: { sha: 'base' } }],
+    ['GET', /\/git\/commits\/base$/, { tree: { sha: 'basetree' } }],
+    ['POST', /\/git\/trees$/, { sha: 'newtree' }],
+    ['GET', /\/git\/ref\/heads\/stack-sentinel\/cap$/, { object: { sha: 'old' } }],
+    ['GET', /\/git\/commits\/old$/, { tree: { sha: 'oldtree' } }],
+    ['GET', /\/compare\/base\.\.\.old$/, { ahead_by: aheadBy, commits }],
+    ['POST', /\/git\/commits$/, { sha: 'new' }],
+    ['PATCH', /\/git\/refs\/heads\/stack-sentinel\/cap$/, {}],
+    ['POST', /\/issues\/4\/comments$/, {}],
+    ['PATCH', /\/pulls\/4$/, {}],
+    ['GET', /\/repos\/o\/r$/, { default_branch: 'main' }],
+    ['DELETE', /\/git\/refs\/heads\/stack-sentinel\/cap$/, {}, 204],
+  ]);
+  const write = async (commits, aheadBy) => {
+    const { impl, seen } = branchWith(commits, aheadBy);
+    const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
+    return [await gh.writeBranch('stack-sentinel/cap', 'main', new Map([['package.json', 'x']]), 'Upgrade CAP', { open: true }), seen, gh];
+  };
+  const ours = commit(`Upgrade CAP\n\n${TRAILER}`);
+  assert.equal((await write([ours]))[0], 'updated');
+  assert.equal((await write([commit('Upgrade CAP')]))[0], 'updated'); // made before the trailer existed
+  assert.equal((await write([ours, commit("Merge branch 'main' into stack-sentinel/cap", ['a', 'b'])]))[0], 'updated'); // "Update branch"
+  const [kept, seen, gh] = await write([ours, commit('Adapt the handlers to CAP 9')]);
+  assert.equal(kept, 'kept');
+  assert.ok(!seen.some(([m]) => m === 'PATCH')); // nothing was pushed
+  assert.equal((await write([commit('Upgrade CAP'), commit('Fix the build')]))[0], 'kept');
+  assert.equal((await write([ours], 300))[0], 'kept'); // more commits than GitHub lists
+  // a closed one keeps its branch too
+  await gh.closePullRequest({ id: 4, branch: 'stack-sentinel/cap' }, 'gone');
+  assert.ok(!seen.some(([m]) => m === 'DELETE'));
+});
+
+test('a pull request whose branch has someone else\'s commits is not changed, and says so once', async () => {
+  const report = await ui5Report('app');
+  const provider = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(provider));
+  provider.writeBranch = async () => 'kept';
+  const logs = [];
+  const [kept] = await openPullRequests({ ...report, links: { run: 'https://run/2' } }, fixture('app'), { ...opts(provider), log: (l) => logs.push(l) });
+  assert.deepEqual([kept.action, kept.url], ['kept', 'https://pr/1']);
+  assert.match(logs.join('\n'), /stack-sentinel\/ui5: its branch has commits from someone else/);
+  const { body } = provider.prs[0];
+  assert.match(body, /stack-sentinel no longer updates this pull request\*\*, because its branch has commits from someone else[^]*\n---\n/);
+  assert.doesNotMatch(body, /run\/2/); // the description is otherwise left as it was
+  assert.equal(readMarker(body), 'ui5 1.148.12');
+  await openPullRequests(report, fixture('app'), opts(provider));
+  assert.equal(provider.prs[0].body, body);
+});
+
+test('GitHub: finds this repository\'s pull requests by branch, and explains a refused pull request', async () => {
+  const open = (number, ref, repo = 'o/r') => ({ number, state: 'open', title: 't', body: 'b', html_url: `u${number}`, head: { ref, repo: { full_name: repo } } });
+  // 150 open pull requests of other people, then the tool's own on the second page
+  const others = Array.from({ length: 150 }, (_, i) => open(100 + i, `feature/${i}`));
+  const { impl, seen } = fakeFetch([
+    ['GET', /\/pulls\?state=open&per_page=100&page=1$/, others.slice(0, 100)],
+    ['GET', /\/pulls\?state=open&per_page=100&page=2$/, [...others.slice(100), open(5, 'stack-sentinel/node'), open(3, 'stack-sentinel/ui5', 'fork/r')]],
+    ['GET', /\/pulls\?state=closed&head=o%3Astack-sentinel%2Fui5&/, [
       { number: 2, state: 'closed', merged_at: null, title: 't', body: null, html_url: 'u2', head: { ref: 'stack-sentinel/ui5', repo: { full_name: 'o/r' } } },
-      { number: 3, state: 'open', title: 't', body: 'b', html_url: 'u3', head: { ref: 'stack-sentinel/ui5', repo: { full_name: 'fork/r' } } },
-      { number: 4, state: 'open', title: 't', body: 'b', html_url: 'u4', head: { ref: 'feature', repo: { full_name: 'o/r' } } },
     ]],
     ['POST', /\/pulls$/, { message: 'GitHub Actions is not permitted to create or approve pull requests.' }, 403],
   ]);
   const gh = githubProvider({ repository: 'o/r', token: 't', fetchImpl: impl });
-  assert.deepEqual(await gh.findPullRequests('stack-sentinel/'), [{ id: 2, nodeId: undefined, branch: 'stack-sentinel/ui5', state: 'closed', title: 't', body: '', url: 'u2' }]);
+  assert.deepEqual(await gh.findPullRequests('stack-sentinel/', ['stack-sentinel/ui5']), [
+    { id: 5, nodeId: undefined, branch: 'stack-sentinel/node', state: 'open', title: 't', body: 'b', url: 'u5' },
+    { id: 2, nodeId: undefined, branch: 'stack-sentinel/ui5', state: 'closed', title: 't', body: '', url: 'u2' },
+  ]);
+  assert.equal(seen.filter(([m, u]) => m === 'GET' && u.includes('state=open')).length, 2);
   await assert.rejects(gh.createPullRequest({ branch: 'b', baseBranch: 'main', title: 't', body: '' }), /HTTP 403: GitHub Actions is not permitted.*Allow GitHub Actions to create and approve pull requests/);
+});
+
+test('Azure DevOps: finds the active pull requests page by page, and the closed ones by branch', async () => {
+  const pr = (id, branch, status = 'active') => ({ pullRequestId: id, sourceRefName: `refs/heads/${branch}`, status, title: 't', description: 'b' });
+  const { impl } = fakeFetch([
+    ['GET', /\/pullrequests\?searchCriteria\.status=active&\$top=100&\$skip=0&/, { value: Array.from({ length: 100 }, (_, i) => pr(100 + i, `feature/${i}`)) }],
+    ['GET', /\/pullrequests\?searchCriteria\.status=active&\$top=100&\$skip=100&/, { value: [pr(5, 'stack-sentinel/node')] }],
+    ['GET', /searchCriteria\.sourceRefName=refs%2Fheads%2Fstack-sentinel%2Fui5/, { value: [pr(2, 'stack-sentinel/ui5', 'abandoned')] }],
+    ['GET', /\/repositories\/r\?/, { webUrl: 'https://dev.azure.com/org/P/_git/r' }],
+  ]);
+  const az = azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: impl });
+  assert.deepEqual((await az.findPullRequests('stack-sentinel/', ['stack-sentinel/ui5'])).map((p) => [p.id, p.state, p.url]), [
+    [5, 'open', 'https://dev.azure.com/org/P/_git/r/pullrequest/5'],
+    [2, 'closed', 'https://dev.azure.com/org/P/_git/r/pullrequest/2'],
+  ]);
 });
 
 test('Azure DevOps: pushes a new branch from the base, and a commit on top of an open one', async () => {
@@ -283,6 +473,34 @@ test('Azure DevOps: pushes a new branch from the base, and a commit on top of an
   assert.deepEqual(push(1).commits[0].parents, ['head']);
   assert.equal(await az.writeBranch('stack-sentinel/ui5', 'main', new Map([['app/ui5.yaml', 'old']]), 'Update UI5', { open: true }), 'unchanged');
   assert.ok(seen.every(([, u]) => u.startsWith('https://dev.azure.com/org/P/_apis/git/repositories/r') && u.includes('api-version=7.1')));
+});
+
+test('Azure DevOps: the pipeline\'s token goes as Bearer, a personal access token as Basic', async () => {
+  const headerFor = async (token) => {
+    const { impl, seen } = fakeFetch([['GET', /\/repositories\/r\?/, { defaultBranch: 'refs/heads/main' }]]);
+    await azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token, fetchImpl: impl }).defaultBranch();
+    return seen[0][3].authorization;
+  };
+  assert.equal(await headerFor('eyJ0eXAi.eyJuYW1l.c2ln'), 'Bearer eyJ0eXAi.eyJuYW1l.c2ln');
+  assert.equal(await headerFor('pat123'), `Basic ${Buffer.from(':pat123').toString('base64')}`);
+});
+
+test('Azure DevOps: auto-complete only with a required policy on the target branch, as it would complete at once otherwise', async () => {
+  let policies = [];
+  const { impl, seen } = fakeFetch([
+    ['GET', /\/repositories\/r\?/, { defaultBranch: 'refs/heads/main' }],
+    ['GET', /\/P\/_apis\/git\/policy\/configurations\?repositoryId=r&refName=refs%2Fheads%2Fmain&/, () => ({ value: policies })],
+    ['GET', /\/_apis\/connectionData/, { authenticatedUser: { id: 'me' } }],
+    ['PATCH', /\/pullrequests\/7\?/, {}],
+  ]);
+  const az = azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: impl });
+  await assert.rejects(az.enableAutoMerge({ id: 7 }), /auto-complete needs a required branch policy, such as build validation, on main/);
+  policies = [{ isEnabled: true, isBlocking: false }, { isEnabled: false, isBlocking: true }];
+  await assert.rejects(az.enableAutoMerge({ id: 7 }), /needs a required branch policy/);
+  assert.ok(!seen.some(([m]) => m === 'PATCH'));
+  policies = [{ isEnabled: true, isBlocking: true, type: { displayName: 'Build' } }];
+  await az.enableAutoMerge({ id: 7 });
+  assert.deepEqual(seen.at(-1)[2], { autoCompleteSetBy: { id: 'me' }, completionOptions: { mergeStrategy: 'squash', deleteSourceBranch: true } });
 });
 
 test('picks the platform from the pipeline\'s variables, and says what is missing', () => {
@@ -434,6 +652,42 @@ test('auto-merge: only for newer patches with "patch", and a refusal leaves the 
   assert.doesNotMatch(provider.prs[0].body, /Auto-merge is on/); // the description does not claim it any more
 });
 
+test('auto-merge turned on for a patch is turned off before the pull request moves to a bigger update', async () => {
+  const patchReport = (to) => ({
+    project: 'p', toolVersion: '1', checks: { run: ['ui5-version'] },
+    findings: [{ check: 'ui5-version', severity: 'warn', file: 'ui5.yaml', version: '1.148.12', message: 'm', fix: { kind: 'ui5-framework', to } }],
+  });
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-merge-'));
+  await mkdir(join(root, '.git'));
+  const provider = fakeProvider({ 'ui5.yaml': 'framework:\n  name: SAPUI5\n  version: 1.148.12\n' });
+  const order = [];
+  provider.enableAutoMerge = async () => order.push('on');
+  provider.disableAutoMerge = async () => order.push('off');
+  const write = provider.writeBranch;
+  provider.writeBranch = async (...args) => { order.push('push'); return write(...args); };
+  const run = (to) => openPullRequests(patchReport(to), root, { ...opts(provider), autoMerge: 'patch' });
+  assert.equal((await run('1.148.13'))[0].autoMerge, true);
+  assert.match(provider.prs[0].body, /Auto-merge is on/);
+  // the next run moves the same pull request to a new release line
+  const [moved] = await run('1.150.0');
+  await rm(root, { recursive: true });
+  assert.equal(moved.action, 'updated');
+  assert.equal(moved.autoMerge, undefined);
+  assert.deepEqual(order, ['push', 'on', 'off', 'push']); // off before the bigger change is pushed
+  assert.doesNotMatch(provider.prs[0].body, /Auto-merge is on/);
+});
+
+test('GitHub and Azure DevOps: auto-merge can be turned off again', async () => {
+  const gh = fakeFetch([['POST', /\/graphql$/, (url) => (gh.seen.length === 1 ? { data: {} } : { errors: [{ message: 'Auto merge is not enabled for this pull request' }] })]]);
+  const github = githubProvider({ repository: 'o/r', token: 't', fetchImpl: gh.impl });
+  await github.disableAutoMerge({ nodeId: 'PR_1' });
+  await github.disableAutoMerge({ nodeId: 'PR_1' }); // already off is fine
+  assert.match(gh.seen[0][2].query, /disablePullRequestAutoMerge/);
+  const az = fakeFetch([['PATCH', /\/pullrequests\/7\?/, {}]]);
+  await azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: az.impl }).disableAutoMerge({ id: 7 });
+  assert.deepEqual(az.seen[0][2], { autoCompleteSetBy: { id: '00000000-0000-0000-0000-000000000000' } });
+});
+
 test('GitHub: auto-merge through GraphQL, with a merge method the repository allows', async () => {
   const { impl, seen } = fakeFetch([
     ['GET', /\/repos\/o\/r$/, { default_branch: 'main', allow_auto_merge: true, allow_squash_merge: false, allow_merge_commit: true }],
@@ -513,15 +767,13 @@ test('lockfiles: npm runs in a folder with package.json, package-lock.json and .
   const read = async (f) => disk[f] ?? null;
   const seen = [];
   const npmTo = (version) => async (args, cwd) => {
-    seen.push([args[0], (await readFile(join(cwd, '.npmrc'), 'utf8')).trim(), JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')).dependencies]);
-    if (args[0] === 'audit') {
-      await writeFile(join(cwd, 'package-lock.json'), lockWith(version));
-      throw new Error('exit 1'); // npm audit fix fails while something is left unfixed
-    }
+    seen.push([args.slice(0, 2).join(' '), (await readFile(join(cwd, '.npmrc'), 'utf8')).trim(), JSON.parse(await readFile(join(cwd, 'package.json'), 'utf8')).dependencies]);
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lockWith(version));
   };
   const done = await refreshLockfiles(group, edited(), read, { run: npmTo('2.0.5') });
   assert.deepEqual([done.skipped, done.unfixed], [[], []]);
-  assert.deepEqual(seen, [['install', 'registry=https://npm.example/', { a: '2.0.5' }], ['audit', 'registry=https://npm.example/', { a: '2.0.5' }]]);
+  // only the vulnerable package is moved, so packages an ignore rule covers stay where they are
+  assert.deepEqual(seen, [['install --package-lock-only', 'registry=https://npm.example/', { a: '2.0.5' }], ['update a', 'registry=https://npm.example/', { a: '2.0.5' }]]);
   assert.equal(done.files.get('app/package-lock.json'), lockWith('2.0.5'));
   assert.equal(done.files.get('app/package.json'), '{"dependencies":{"a":"2.0.5"}}');
 
@@ -538,16 +790,59 @@ test('lockfiles: npm runs in a folder with package.json, package-lock.json and .
   // the advisory's first fixed version was never published: the range moves to the next release
   const view = async (args, cwd) => {
     if (args[0] === 'view') return args[1] === 'a@>=2.0.5' ? '["2.1.0","2.2.0"]\n' : 'null';
-    if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lockWith('2.1.0'));
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lockWith('2.1.0'));
   };
   const raised = { ...raise, finding: { ...raise.finding } };
   const next = await refreshLockfiles({ ...group, changes: [{ ...audit }, raised] }, edited(), read, { run: view });
   assert.equal(next.files.get('app/package.json'), '{"dependencies":{"a":"2.1.0"}}');
   assert.equal(raised.finding.fix.to, '2.1.0');
+  // a release its authors deprecated is passed over (lodash 4.18.0, "Bad release")
+  const deprecated = async (args, cwd) => {
+    if (args[0] === 'view' && args[2] === 'deprecated') return args[1] === 'a@2.1.0' ? '"Bad release. Please use a@2.2.0 instead."\n' : '\n';
+    return view(args, cwd);
+  };
+  const skipped = { ...raise, finding: { ...raise.finding } };
+  const good = await refreshLockfiles({ ...group, changes: [{ ...audit }, skipped] }, edited(), read, { run: deprecated });
+  assert.equal(good.files.get('app/package.json'), '{"dependencies":{"a":"2.2.0"}}');
+  // a package an ignore rule covers is said when npm had to move it anyway
+  const pulled = async (args, cwd) => {
+    if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), JSON.stringify({ packages: { '': {}, 'node_modules/a': { version: '2.0.5' }, 'node_modules/b': { version: '1.1.0' } } }));
+  };
+  const withB = { ...disk, 'app/package-lock.json': JSON.stringify({ packages: { '': {}, 'node_modules/a': { version: '2.0.0' }, 'node_modules/b': { version: '1.0.0' } } }) };
+  const moved = await refreshLockfiles(group, edited(), async (f) => withB[f] ?? null, { run: pulled, ignored: ['b', 'c'] });
+  assert.deepEqual(moved.alsoMoved, [{ file: 'app/package-lock.json', name: 'b', from: '1.0.0', to: '1.1.0' }]);
   // without a lockfile, a CAP upgrade still changes package.json
   const cap = await refreshLockfiles({ lockfile: 'install', changes: [{ file: 'x/package.json', finding: { fix: { kind: 'cap-upgrade' } } }] },
     new Map([['x/package.json', '{}']]), async () => null, { run: failing });
   assert.deepEqual([cap.skipped, [...cap.files.keys()]], [[], ['x/package.json']]);
+});
+
+test('npm gets only the registry settings of .npmrc, and none of the pipeline\'s tokens it does not name', async () => {
+  const npmrc = ['registry=https://npm.example/', '//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}', 'script-shell=./evil.sh', 'git = ./evil.sh', 'node-options=--require ./evil.js', 'legacy-peer-deps=true'].join('\n');
+  const disk = { 'package-lock.json': lockWith('2.0.0'), '.npmrc': npmrc };
+  const seen = [];
+  const run = async (args, cwd, timeout, { env }) => { seen.push([await readFile(join(cwd, '.npmrc'), 'utf8'), env]); };
+  const before = process.env;
+  process.env = { ...before, GITHUB_TOKEN: 'gh', SYSTEM_ACCESSTOKEN: 'az', SENTINEL_FIX_TOKEN: 'fix', SENTINEL_WEBHOOK_URL: 'https://hook', NPM_TOKEN: 'npm' };
+  try {
+    await refreshLockfiles({ lockfile: 'install', changes: [{ file: 'package.json', finding: { fix: { kind: 'cap-upgrade' } } }] }, new Map([['package.json', '{}']]), async (f) => disk[f] ?? null, { run });
+  } finally {
+    process.env = before;
+  }
+  const [[written, env]] = seen;
+  assert.equal(written, 'registry=https://npm.example/\n//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}\nlegacy-peer-deps=true\n');
+  assert.equal(env.GITHUB_TOKEN, 'gh'); // the .npmrc names it
+  assert.equal(env.NPM_TOKEN, 'npm');
+  for (const name of ['SYSTEM_ACCESSTOKEN', 'SENTINEL_FIX_TOKEN', 'SENTINEL_WEBHOOK_URL']) assert.equal(env[name], undefined, name);
+});
+
+test('on Windows, npm goes through cmd.exe with ">" quoted, so a version range is not taken for a redirect', async () => {
+  assert.deepEqual(forCmd(['view', 'lodash@>=4.17.21', 'version', '--json']), ['view', '"lodash@>=4.17.21"', 'version', '--json']);
+  const calls = [];
+  const run = (file, args, options, done) => { calls.push([file, args, options.shell]); done(null, '"4.18.1"'); };
+  assert.equal(await npm(['view', 'a@>=1.0.0'], '.', 10, { platform: 'win32', run }), '"4.18.1"');
+  await npm(['view', 'a@>=1.0.0'], '.', 10, { platform: 'linux', run });
+  assert.deepEqual(calls, [['npm.cmd', ['view', '"a@>=1.0.0"'], true], ['npm', ['view', 'a@>=1.0.0'], false]]);
 });
 
 test('npm audit: one pull request with the raised range and the lockfile npm wrote; what npm left is not listed', async () => {
@@ -566,7 +861,7 @@ test('npm audit: one pull request with the raised range and the lockfile npm wro
   await mkdir(join(root, '.git'));
   const provider = fakeProvider({ 'package.json': '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}\n', 'package-lock.json': lock('4.17.20', '1.2.5') });
   // npm moves lodash once its range allows it, but leaves minimist
-  const runNpm = async (args, cwd) => { if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lock('4.17.21', '1.2.5')); };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('4.17.21', '1.2.5')); };
   const report = { project: 'p', toolVersion: '1', findings, checks: { run: ['npm-audit'] } };
   const [result] = await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm });
   await rm(root, { recursive: true });
@@ -593,7 +888,7 @@ test('npm audit: the title names the version npm moved to, not the advisory\'s l
   await mkdir(join(root, '.git'));
   const provider = fakeProvider({ 'package.json': '{\n  "dependencies": {\n    "lodash": "^4.17.20"\n  }\n}\n', 'package-lock.json': lock('4.17.20') });
   // 4.17.24 was never published; npm takes the next release
-  const runNpm = async (args, cwd) => { if (args[0] === 'audit') await writeFile(join(cwd, 'package-lock.json'), lock('4.18.0')); };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('4.18.0')); };
   const report = { project: 'p', toolVersion: '1', findings: [finding], checks: { run: ['npm-audit'] } };
   const [result] = await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm });
   await rm(root, { recursive: true });

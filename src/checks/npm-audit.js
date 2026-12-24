@@ -1,15 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
-import { parseRange, satisfies } from './node.js';
+import { unreadLockfiles } from './lockfiles.js';
+import { compareVersions, formatVersion, parseRange, satisfies, toVersion } from './node.js';
 
 const CHECK = 'npm-audit';
 const LEVELS = ['info', 'low', 'moderate', 'high', 'critical'];
 const level = (severity) => Math.max(0, LEVELS.indexOf(severity));
 
-const parts = (version) => {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-};
+const parts = toVersion;
 
 /**
  * The installed packages a package-lock.json describes (lockfile versions 1 to 3).
@@ -156,9 +154,12 @@ export function evaluate(lockfile, packages, advisories, cfg, graph) {
   for (const pkg of unique.values()) {
     const version = parts(pkg.version);
     if (!version) continue;
-    const all = (advisories[pkg.name] ?? []).filter((a) => {
+    // An advisory whose range cannot be read still counts: the registry named it for this
+    // package's versions, and dropping it would hide a vulnerability.
+    const known = advisories[pkg.name] ?? [];
+    const all = known.filter((a) => {
       const range = parseRange(a.vulnerable_versions ?? '');
-      return range ? satisfies(range, version) : false;
+      return range ? satisfies(range, version) : true;
     });
     if (all.length === 0) continue;
     // advisories an ignore rule names are left out, and the package is judged by the rest;
@@ -179,7 +180,10 @@ export function evaluate(lockfile, packages, advisories, cfg, graph) {
     const count = hits.length === 1 ? 'a known vulnerability' : `${hits.length} known vulnerabilities`;
     const devNote = pkg.dev ? ' (development dependency)' : '';
     const origin = graph ? explain(graph, lockfile, pkg) : null;
-    const fixed = firstFixedVersion(version, hits);
+    const unread = hits.filter((a) => !parseRange(a.vulnerable_versions ?? '')).map((a) => a.vulnerable_versions);
+    const fixed = unread.length ? null : publishedFrom(firstFixedVersion(version, hits, known), cfg.published?.get(pkg.name));
+    const unreadAction = unread.length && `Read the advisories of ${pkg.name} and update it to a version they do not name: `
+      + `the affected versions "${unread[0]}" could not be read, so no fixed version is named`;
     findings.push({
       check: CHECK,
       severity,
@@ -187,7 +191,7 @@ export function evaluate(lockfile, packages, advisories, cfg, graph) {
       file: lockfile,
       version: pkg.version,
       message: `${pkg.name} ${pkg.version}${devNote} has ${count}, the worst ${worst.severity}: ${titles.slice(0, 2).join('; ')}${titles.length > 2 ? `; and ${titles.length - 2} more` : ''}.${origin?.message ?? ''}`,
-      action: origin ? graphFixAction(origin, pkg, fixed, lockfile) : fixAction(pkg, version, hits, lockfile),
+      action: unreadAction || (origin ? graphFixAction(origin, pkg, fixed, lockfile) : fixAction(pkg, fixed, lockfile)),
       ...(origin && fixed ? lockfileFix(origin, pkg, fixed, lockfile) : {}),
       details: {
         package: pkg.name,
@@ -204,10 +208,12 @@ export function evaluate(lockfile, packages, advisories, cfg, graph) {
 
 /**
  * The lowest version that leaves every matching advisory behind, from the advisories' own
- * ranges: the upper end of the range the installed version falls in. Null when an
- * advisory has no upper end, meaning no fixed version is known.
+ * ranges: the upper end of the range the installed version falls in. When that version is
+ * itself named by one of `known` (all the advisories the registry gave for the package), it
+ * moves on past that range too. Null when an advisory has no upper end, meaning no fixed
+ * version is known.
  */
-export function firstFixedVersion(version, hits) {
+export function firstFixedVersion(version, hits, known = hits) {
   let fixed = [0, 0, 0];
   for (const advisory of hits) {
     const intervals = parseRange(advisory.vulnerable_versions ?? '') ?? [];
@@ -215,9 +221,52 @@ export function firstFixedVersion(version, hits) {
     if (!containing) continue;
     const hi = containing[1];
     if (hi[0] === Infinity) return null;
-    if (hi[0] > fixed[0] || (hi[0] === fixed[0] && (hi[1] > fixed[1] || (hi[1] === fixed[1] && hi[2] > fixed[2])))) fixed = hi;
+    if (compareVersions(hi, fixed) > 0) fixed = hi;
   }
-  return fixed.join('.');
+  const ranges = known.map((a) => parseRange(a.vulnerable_versions ?? '') ?? []);
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const interval of ranges.flat()) {
+      if (!satisfies([interval], fixed)) continue;
+      if (interval[1][0] === Infinity) return null;
+      fixed = interval[1];
+      moved = true;
+    }
+  }
+  return formatVersion(fixed);
+}
+
+/**
+ * The lowest of `published` (versions on the registry) that is at least `fixed`, so the
+ * finding names a version that exists: an advisory "<=4.17.23" gives 4.17.24, which may never
+ * have been published. Pre-releases count only when `fixed` is one. Without a list, or when
+ * nothing published is high enough yet, `fixed` stays as it is.
+ */
+export function publishedFrom(fixed, published) {
+  const target = fixed && parts(fixed);
+  if (!target || !published?.length) return fixed;
+  const pre = fixed.includes('-');
+  const candidates = published
+    .filter((v) => pre || !v.includes('-'))
+    .map((v) => [v, parts(v)])
+    .filter(([, p]) => p && compareVersions(p, target) >= 0)
+    .sort(([, a], [, b]) => compareVersions(a, b));
+  return candidates[0]?.[0] ?? fixed;
+}
+
+/**
+ * The versions of `name` on the registry that are not deprecated, from the short form of its
+ * metadata. Undefined when the registry cannot say, so the finding falls back to the
+ * advisory's own range.
+ */
+async function publishedVersions(ctx, registry, name) {
+  try {
+    const doc = await ctx.fetchJson(`${registry.replace(/\/+$/, '')}/${name.replace('/', '%2F')}`, { accept: 'application/vnd.npm.install-v1+json' });
+    if (!doc?.versions || typeof doc.versions !== 'object') return undefined;
+    return Object.entries(doc.versions).filter(([, meta]) => !meta?.deprecated).map(([v]) => v);
+  } catch {
+    return undefined;
+  }
 }
 
 const folder = (lockfile) => (posix.dirname(lockfile) === '.' ? 'the project folder' : posix.dirname(lockfile));
@@ -267,7 +316,9 @@ function lockfileFix({ graph, targets }, pkg, fixed, lockfile) {
       const range = parseRange(edge.range);
       if (!range || satisfies(range, parts(fixed))) continue;
       if (!graph.roots.has(edge.from)) return {};
-      if (!raise.some((r) => r.from === edge.range)) raise.push({ manifest: manifestOf(lockfile, edge.from), from: edge.range, to: raisedRange(edge.range, fixed) });
+      // two workspaces can pin the same version: each package.json is raised
+      const manifest = manifestOf(lockfile, edge.from);
+      if (!raise.some((r) => r.manifest === manifest && r.from === edge.range)) raise.push({ manifest, from: edge.range, to: raisedRange(edge.range, fixed) });
     }
   }
   return { fix: { kind: 'npm-audit', name: pkg.name, to: fixed, ...(raise.length ? { raise } : {}) } };
@@ -328,9 +379,8 @@ function graphFixAction({ graph, targets, label }, pkg, fixed, lockfile) {
     + `${steps.join(' and ')}${force}, then run "npm install" in ${where}`;
 }
 
-function fixAction(pkg, version, hits, lockfile) {
+function fixAction(pkg, fixed, lockfile) {
   const where = folder(lockfile);
-  const fixed = firstFixedVersion(version, hits);
   if (!fixed) return `No fixed version of ${pkg.name} is known yet; check the advisories, and consider replacing it`;
   return `Update ${pkg.name} to ${fixed} or later (run "npm audit fix" in ${where})`;
 }
@@ -338,7 +388,7 @@ function fixAction(pkg, version, hits, lockfile) {
 /**
  * The entries of a package.json "overrides" field: plain ones ("pkg": "spec", also with a
  * "pkg@range" key) and those scoped one level under a parent ("parent": { "pkg": "spec" },
- * where "." is the parent itself). Returns [{ name, parent, key, path }]; key names the entry
+ * where "." is the parent itself). Returns [{ name, parent, key, path, spec }]; key names the entry
  * for the action, e.g. "proxy-addr" or "express" > "proxy-addr", and path is where it sits
  * in "overrides", e.g. ["express", "proxy-addr"].
  */
@@ -347,23 +397,28 @@ export function overrideEntries(overrides) {
   const out = [];
   for (const [key, value] of Object.entries(overrides ?? {})) {
     if (typeof value === 'string') {
-      out.push({ name: nameOf(key), parent: null, key: `"${key}"`, path: [key] });
+      out.push({ name: nameOf(key), parent: null, key: `"${key}"`, path: [key], spec: value });
     } else if (value && typeof value === 'object') {
       for (const [child, spec] of Object.entries(value)) {
         if (typeof spec !== 'string') continue; // deeper nesting is not judged
-        if (child === '.') out.push({ name: nameOf(key), parent: null, key: `"${key}"`, path: [key, child] });
-        else out.push({ name: nameOf(child), parent: nameOf(key), key: `"${child}" under "${key}"`, path: [key, child] });
+        if (child === '.') out.push({ name: nameOf(key), parent: null, key: `"${key}"`, path: [key, child], spec });
+        else out.push({ name: nameOf(child), parent: nameOf(key), key: `"${child}" under "${key}"`, path: [key, child], spec });
       }
     }
   }
   return out;
 }
 
+/** The highest end of a range's intervals. */
+const top = (intervals) => intervals.reduce((m, [, hi]) => (compareVersions(hi, m) > 0 ? hi : m), [0, 0, 0]);
+
 /**
  * Overrides that no longer do anything: the package is not installed any more, or every
  * package that asks for it already allows the version installed, so removing the override
  * changes nothing. The lockfile records the ranges packages declare themselves, before any
  * override, which is what makes this visible. One info finding per such override.
+ * An override that allows less at the top than the packages that ask for it, such as an
+ * exact version, may hold the package back on purpose: it is reported, but not removed.
  */
 export function unneededOverrides(lockfile, graph, overrides) {
   const manifest = manifestOf(lockfile, '');
@@ -411,6 +466,19 @@ export function unneededOverrides(lockfile, graph, overrides) {
     if (needed || asks.length === 0) continue;
     const versions = unique(targets.map((t) => graph.nodes.get(t).version));
     const who = asks.map((a) => `${label(a.from)} (asks for "${a.range}")`);
+    const forced = parseRange(entry.spec ?? '');
+    const holdsBack = !forced?.length || asks.some((a) => compareVersions(top(parseRange(a.range)), top(forced)) > 0);
+    if (holdsBack) {
+      const { fix, ...rest } = base;
+      findings.push({
+        ...rest,
+        message: `The override for ${entry.name} in ${manifest} may no longer be needed: ${list(who)} already `
+          + `${asks.length === 1 ? 'allows' : 'allow'} the installed ${list(versions)}, but also newer versions than "${entry.spec}", which the override holds back.`,
+        action: `If ${entry.name} is not held back on purpose, remove ${entry.key} from "overrides" in ${manifest}, then run "npm install" in ${folder(lockfile)}`,
+        details: { ...base.details, versions, askedBy: asks.map((a) => ({ by: label(a.from), range: a.range })), holdsBack: true },
+      });
+      continue;
+    }
     findings.push({
       ...base,
       message: `The override for ${entry.name} in ${manifest} is no longer needed: ${list(who)} already `
@@ -431,9 +499,15 @@ export const npmAuditCheck = {
     const cfg = ctx.config.audit;
     const lockRe = new RegExp(cfg.lockfilePattern);
     const lockfiles = ctx.files.filter((f) => lockRe.test(f));
-    if (lockfiles.length === 0) return [];
+    // a pnpm, Yarn or Bun project is not checked, and must not look as if it were
+    const findings = unreadLockfiles(ctx.files, lockRe).map(({ file, tool, audit }) => ({
+      check: CHECK, severity: 'warn', source: 'lockfile', file,
+      message: `${file} is a ${tool} lockfile, which this check cannot read, so its packages are not checked for vulnerabilities.`,
+      action: `Check them with ${audit}, or skip the npm-audit check for this project`,
+    }));
+    if (lockfiles.length === 0) return findings;
     const url = `${cfg.registry.replace(/\/+$/, '')}/-/npm/v1/security/advisories/bulk`;
-    const findings = [];
+    const published = new Map(); // package name -> versions on the registry, for the fixed version named
     for (const lockfile of lockfiles) {
       let lock;
       try {
@@ -454,7 +528,10 @@ export const npmAuditCheck = {
         manifest = JSON.parse(await readFile(join(ctx.root, posix.dirname(lockfile), 'package.json'), 'utf8'));
       } catch { /* none, or unreadable: nothing to say about overrides */ }
       const graph = dependencyGraph(lock, manifest);
-      const found = evaluate(lockfile, packages, advisories, { ...cfg, ignoreAdvisory: ctx.ignoreAdvisory }, graph);
+      for (const [name, list] of Object.entries(advisories)) {
+        if (Array.isArray(list) && list.length && !published.has(name)) published.set(name, await publishedVersions(ctx, cfg.registry, name));
+      }
+      const found = evaluate(lockfile, packages, advisories, { ...cfg, ignoreAdvisory: ctx.ignoreAdvisory, published }, graph);
       if (found.length === 0) {
         const unique = new Set(packages.map((p) => `${p.name}@${p.version}`)).size;
         const scope = cfg.reportFrom === 'info' ? 'No known vulnerabilities' : `No known vulnerabilities of ${cfg.reportFrom} severity or above`;

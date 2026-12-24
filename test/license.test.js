@@ -32,6 +32,19 @@ test('OR takes the best choice, AND the worst; -only and -or-later match the pla
   assert.equal(judge(parseExpression('mit'), listed).verdict, 'ok');
 });
 
+test('common spellings of the GNU licenses are read as their SPDX ids, and words for no license are not ids', () => {
+  const p = { allow: [], deny: ['AGPL-3.0', 'GPL-2.0', 'GPL-3.0'] };
+  for (const text of ['GPL', 'GPLv3', 'GPL-3', 'gpl3', 'GPLv2+', 'AGPL', 'AGPLv3', 'MIT AND GPLv3']) {
+    assert.equal(judge(parseExpression(text), p).verdict, 'denied', text);
+  }
+  assert.deepEqual(judge(parseExpression('GPLv3'), p), { verdict: 'denied', ids: ['GPLv3 (GPL-3.0)'] });
+  assert.deepEqual(judge(parseExpression('GPL'), p), { verdict: 'denied', ids: ['GPL (any version)'] });
+  assert.equal(judge(parseExpression('LGPLv2.1'), p).verdict, 'ok');
+  assert.equal(judge(parseExpression('LGPLv2.1'), { allow: ['LGPL-2.1'], deny: [] }).verdict, 'ok');
+  assert.equal(judge(parseExpression('GPL'), { allow: ['GPL-3.0'], deny: [] }).verdict, 'not-allowed');
+  for (const text of ['Proprietary', 'Commercial', 'none']) assert.equal(parseExpression(text), null, text);
+});
+
 test('the default policy: strong copyleft is an error, a package without an SPDX license is info, development packages info at most', async () => {
   const report = await scan({ root: fixture('license-app'), config: policy() });
   assert.deepEqual(summary(report), [

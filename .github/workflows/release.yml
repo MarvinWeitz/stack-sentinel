@@ -9,13 +9,24 @@ name: Release
 # "stage publish", environment npm), so no npm token is stored here. npm only accepts uploads
 # from a job that runs in the GitHub environment "npm", which is why the job below names it.
 #
+# The GitHub release and its tag are created only once the npm version is live, so a
+# rejected stage leaves nothing behind. The workflow waits up to 30 minutes for the approval.
+#
 # The workflow can be run again; whatever was already done is skipped. A version that is
-# staged but not yet approved does not count as done, so approve or reject it first.
+# staged but not yet approved does not count as done, so approve or reject it first. Run it
+# again after a late approval, and it creates the GitHub release.
+#
+# Only commits on main can be released, and only by a run started from main. For the second
+# rule to hold when someone edits this file on another branch, set the environment "npm" to
+# allow deployments from main only (Settings -> Environments -> npm -> Deployment branches).
+#
+# Actions are pinned by commit SHA, because this job can publish; Dependabot keeps them up
+# to date.
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or commit to release
+        description: "Commit on main to release (default: the latest)"
         default: main
       dry_run:
         description: Only run the checks, change nothing
@@ -26,18 +37,29 @@ permissions:
   id-token: write # npm trusted publishing and provenance
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: npm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@11 # staged publishing needs npm 11.15.0 or newer
+      - run: npm install -g npm@11.21.3 # staged publishing needs npm 11.15.0 or newer
+      - name: Check that the commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA=$(git rev-parse HEAD)
+          STATUS=$(gh api "repos/$GITHUB_REPOSITORY/compare/$SHA...main" --jq .status)
+          if [ "$STATUS" != identical ] && [ "$STATUS" != ahead ]; then
+            echo "::error::$SHA is not on main. Merge it into main first, then release from there."
+            exit 1
+          fi
       - run: npm test
       - run: npm run test:live
       - name: Check that this commit may be released
@@ -82,12 +104,26 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Stage on npm
+        id: stage
         if: ${{ !inputs.dry_run && steps.check.outputs.skip != 'true' && steps.check.outputs.npm_done != 'true' }}
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
         run: |
           npm stage publish --provenance
-          echo "::notice::Version ${{ steps.check.outputs.version }} is staged on npm. It goes live when a maintainer approves it: npmjs.com -> the package -> staged versions, or npm stage approve <stage-id>."
+          echo "::notice::Version $VERSION is staged on npm. It goes live when a maintainer approves it: npmjs.com -> the package -> staged versions, or npm stage approve <stage-id>."
+          NAME=$(node -p "require('./package.json').name")
+          # The GitHub release follows only a version that is live, so wait for the approval.
+          for _ in $(seq 60); do
+            if [ -n "$(npm view "$NAME@$VERSION" version --prefer-online 2>/dev/null)" ]; then
+              echo "live=true" >> "$GITHUB_OUTPUT"
+              echo "$VERSION is live on npm."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::$VERSION was not approved within 30 minutes, so there is no GitHub release yet. Approve it on npm, then run this workflow again; it skips npm and creates the release. If you reject it, nothing else is needed."
       - name: Publish the GitHub release
-        if: ${{ !inputs.dry_run && steps.check.outputs.skip != 'true' && steps.check.outputs.tag_exists != 'true' }}
+        if: ${{ !inputs.dry_run && steps.check.outputs.skip != 'true' && steps.check.outputs.tag_exists != 'true' && (steps.check.outputs.npm_done == 'true' || steps.stage.outputs.live == 'true') }}
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.check.outputs.sha }}
@@ -96,6 +132,9 @@ jobs:
           # The notes are the version's entry in CHANGELOG.md; npm test made sure it exists
           awk -v v="$VERSION" '$1 == "##" { if (found) exit; found = ($2 == v); next } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" --target "$SHA" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          echo "::notice::Released v$VERSION. Point the stack-sentinel entry of the cbs Agentic Marketplace at it: source.ref = v$VERSION in .agents/plugins/marketplace.json, then npm run sync."
       - name: Dry run summary
         if: ${{ inputs.dry_run && steps.check.outputs.skip != 'true' }}
-        run: echo "::notice::Dry run passed. Version ${{ steps.check.outputs.version }} could be released; nothing was changed."
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: echo "::notice::Dry run passed. Version $VERSION could be released; nothing was changed."

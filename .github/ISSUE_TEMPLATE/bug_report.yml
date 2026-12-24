@@ -32,6 +32,8 @@ body:
         - cf-node-version
         - cap-version
         - npm-audit
+        - license
+        - Fix pull requests or dashboard
         - Notification or report
         - Settings or shared config
         - Not sure

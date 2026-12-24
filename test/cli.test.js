@@ -1,11 +1,14 @@
 // End-to-end tests: run the real command against a local HTTP server that plays
 // both SAP's feed and the webhook receiver. No outside network is used.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { displayLocation, fetchWithRetry } from '../src/cli.js';
 
 const path = (p) => fileURLToPath(new URL(p, import.meta.url));
 const bin = path('../bin/stack-sentinel.js');
@@ -30,7 +33,7 @@ before(async () => {
         () => res.writeHead(404).end('{}'),
       );
     }
-    if (req.method === 'GET' && req.url === '/policy') return res.writeHead(200, { 'content-type': 'application/json' }).end(policy);
+    if (req.method === 'GET' && req.url.split('?')[0] === '/policy') return res.writeHead(200, { 'content-type': 'application/json' }).end(policy);
     if (req.method === 'GET' && req.url === '/cf') return res.writeHead(200, { 'content-type': 'text/plain' }).end(buildpackManifest);
     // Uptime Kuma 1.x: push addresses answer GET only; an unknown or paused monitor gives a JSON 404
     if (req.url.startsWith('/api/push/')) {
@@ -265,6 +268,15 @@ test('the project config file can name the shared config, relative to itself', a
   assert.match(r.stdout, /^project\s+"Customer A \/ Orders"\s+\[config\]$/m);
 });
 
+test('a folder that does not exist, or a file, stops the run with exit code 2 instead of scanning nothing', async () => {
+  const missing = await run([path('./fixtures/no-such-folder')]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /Cannot scan .*no-such-folder, because it does not exist\. Check the path/);
+  const file = await run([path('./fixtures/versionoverview.json')]);
+  assert.equal(file.code, 2);
+  assert.match(file.stderr, /because it is not a folder/);
+})
+
 test('a shared config that cannot be used stops the run with exit code 2', async () => {
   const missing = await run([path('./fixtures/btp-app')], { SENTINEL_SHARED_CONFIG: `${base}/nowhere`, SENTINEL_HEARTBEAT_URL: `${base}/beat` });
   assert.equal(missing.code, 2);
@@ -370,4 +382,114 @@ test('a heartbeat service that only accepts GET: the error says why, and GET can
   // a stray line break pasted into the secret does not break the address
   const pasted = await run([path('../src')], { SENTINEL_HEARTBEAT_URL: `${kuma}\n`, SENTINEL_HEARTBEAT_METHOD: 'GET' });
   assert.equal(pasted.code, 0);
+});
+
+/** A project in a temporary folder: `files` maps relative paths to their content. */
+async function tempProject(files) {
+  const dir = await mkdtemp(join(tmpdir(), 'sentinel-'));
+  for (const [name, content] of Object.entries(files)) {
+    await mkdir(join(dir, name, '..'), { recursive: true });
+    await writeFile(join(dir, name), content);
+  }
+  return dir;
+}
+
+test('a misspelled config key stops the run; an unknown variable and a credential in the file get a warning', async () => {
+  const dir = await tempProject({ 'sentinel.config.json': JSON.stringify({ failon: 'never', webhook: 'https://x' }) });
+  try {
+    const r = await run([dir], { SENTINEL_FAIL_ONN: 'never' });
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /SENTINEL_FAIL_ONN is not a setting; did you mean SENTINEL_FAIL_ON\?/);
+    assert.match(r.stderr, /"webhook" is not read from a config file/);
+    assert.match(r.stderr, /"failon" is not a setting; did you mean "failOn"\? Run --show-config/);
+    // --show-config still works, so the mistake can be looked into
+    assert.equal((await run([dir, '--show-config'])).code, 0);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test('an unknown key in a shared config only warns, because older releases read it too', async () => {
+  policy = JSON.stringify({ someNewSetting: true });
+  const r = await run([path('../src')], { SENTINEL_SHARED_CONFIG: `${base}/policy` });
+  assert.equal(r.code, 0);
+  assert.match(r.stderr, /shared config: "someNewSetting" is not a setting/);
+});
+
+test('a project whose findings are all ignored says so, not that nothing was checked', async () => {
+  const dir = await tempProject({
+    'package.json': JSON.stringify({ name: 'x', engines: { node: '>=14 <15' } }),
+    'sentinel.config.json': JSON.stringify({ checks: ['node-version'], ignore: [{ check: 'node-version', file: '^package\\.json$' }] }),
+  });
+  try {
+    const r = await run([dir]);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /Every finding is ignored by a rule in the config file/);
+    assert.doesNotMatch(r.stdout, /nothing was checked/);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test('no heartbeat when the dashboard could not be updated', async () => {
+  // outside GitHub Actions and Azure DevOps there is nowhere to keep a dashboard
+  const r = await run([path('../src')], { SENTINEL_DASHBOARD_ENABLED: 'true', SENTINEL_HEARTBEAT_URL: `${base}/beat` });
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /no heartbeat sent, because the run failed/);
+  assert.match(r.stderr, /Could not update the dashboard/);
+  assert.equal(posts.length, 0);
+});
+
+test('--json output sent to a slow reader is complete', async () => {
+  const files = {};
+  for (let i = 0; i < 400; i++) files[`app${i}/package.json`] = JSON.stringify({ name: `app${i}`, engines: { node: '>=14 <15' } });
+  const dir = await tempProject(files);
+  try {
+    const child = spawn(process.execPath, [bin, dir, '--json', '--checks', 'node-version', '--fail-on', 'never'], {
+      env: { PATH: process.env.PATH, SENTINEL_NODE_FEED: path('./fixtures/node-schedule.json') },
+    });
+    child.stdout.pause();
+    await new Promise((r) => setTimeout(r, 1000)); // the tool finishes while nothing reads
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => (out += c));
+    child.stdout.resume();
+    const code = await new Promise((r) => child.on('close', r));
+    assert.equal(code, 0);
+    assert.ok(out.length > 65536, `only ${out.length} characters`);
+    assert.equal(JSON.parse(out).findings.length, 400);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test('the shared config address is shown without its query, which can hold an access signature', async () => {
+  policy = '{}';
+  const r = await run([path('../src'), '--json'], { SENTINEL_SHARED_CONFIG: `${base}/policy?sig=secret` });
+  assert.doesNotMatch(r.stdout + r.stderr, /secret/);
+  assert.equal(JSON.parse(r.stdout).sharedConfig, `${base}/policy (rest of the address hidden)`);
+  assert.equal(displayLocation('https://user:pw@host.example/a?b=c#d'), 'https://host.example/a (rest of the address hidden)');
+  assert.equal(displayLocation('https://host.example/a'), 'https://host.example/a');
+  assert.equal(displayLocation('../policy.json'), '../policy.json');
+  const missing = await run([path('../src')], { SENTINEL_SHARED_CONFIG: `${base}/nowhere?sig=secret` });
+  assert.doesNotMatch(missing.stderr, /secret/);
+});
+
+test('requests are tried again after a network failure or a "try again later" answer, and errors name the address', async () => {
+  const answers = [() => { throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }); }, () => new Response('', { status: 503 }), () => Response.json({ ok: true })];
+  let calls = 0;
+  const fetchImpl = async () => answers[calls++]();
+  const res = await fetchWithRetry('https://feed.example/x', {}, { timeoutSeconds: 1, delays: [0, 0], fetchImpl });
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(calls, 3);
+
+  const down = async () => { throw new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }); };
+  await assert.rejects(fetchWithRetry('https://feed.example/x?token=t', {}, { timeoutSeconds: 1, delays: [0, 0], fetchImpl: down }), (err) => {
+    assert.match(err.message, /^Cannot reach https:\/\/feed\.example\/x \(rest of the address hidden\): ENOTFOUND/);
+    return true;
+  });
+  // an answer that will not change is not asked again
+  calls = 0;
+  const notFound = async () => (calls++, new Response('', { status: 404 }));
+  await assert.rejects(fetchWithRetry('https://feed.example/x', {}, { timeoutSeconds: 1, delays: [0, 0], fetchImpl: notFound }), /HTTP 404 from https:\/\/feed\.example\/x$/);
+  assert.equal(calls, 1);
 });

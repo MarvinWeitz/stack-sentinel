@@ -8,6 +8,161 @@ version and the date. The tests fail while the version in `package.json` has
 no entry here, and the Release workflow publishes the entry as the GitHub
 release notes.
 
+## Unreleased
+
+- The GitHub pipeline example has two jobs. `report` can only read, and
+  `fix`, which can write, runs instead when the variable `SENTINEL_FIX_MODE`
+  is `pr` or `SENTINEL_DASHBOARD_ENABLED` is `true`. A project that only
+  wants reports no longer gives the tool write access. If you turned fix mode
+  or the dashboard on in a config file, set the variable as well. Copy the
+  new example to get this.
+- The version a vulnerability finding says to update to is one the registry
+  has published and not deprecated. For lodash it named 4.17.24, which does
+  not exist, instead of 4.18.1.
+- A key in the project's config file that is not a setting, such as
+  `"failon"` or `"skipCheck"`, stops the run with exit code `2` and names the
+  setting that was probably meant. Before, the default kept running without a
+  word. Unknown keys in a shared config and unknown `SENTINEL_` variables get
+  a warning. A webhook or heartbeat address in a config file gets a warning
+  too, because it is never read from there.
+- Choices such as `SENTINEL_FAIL_ON` or `SENTINEL_FIX_MODE` are read without
+  surrounding spaces and in any letter case, so `Warn` or `pr ` work.
+- `--json` output sent to another program is complete. It was cut off at
+  64 KB, which left invalid JSON.
+- Requests to the feeds and registries are tried three times when the
+  connection fails or the server answers "try again later", so a short
+  outage no longer fails the run. A failed connection names the address.
+  Behind a proxy, set `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY`; the error
+  says so when it is missing.
+- The shared config address is shown without its user name, password or
+  query, which can hold an access signature, in the output, the report, the
+  card and error messages.
+- No heartbeat is sent when the fix pull requests or the dashboard failed, so
+  the monitoring service notices. The run already failed.
+- When every finding is ignored, the output says so instead of "nothing was
+  checked".
+- The pipeline examples install the tool in a step of its own, so a failed
+  install no longer looks like a finding. The GitHub example trims variable
+  values, warns about a variable it leaves out because of a line break, and
+  says that the job log shows all repository variables.
+- The GitHub release of a version is published only once the version is
+  approved on npm. Only commits on `main` can be released.
+- Release notes cut short inside a code block no longer turn the rest of
+  the fix pull request into code.
+- A file that is not UTF-8 text, such as an HTML page saved as Latin-1, is
+  left as it is and the output says why. Before, fixing its UI5 version
+  damaged its umlauts.
+- Fixes never change a file outside the scanned folder. A crafted
+  `package-lock.json` could name a `package.json` above it, which
+  `--fix apply` would then have changed.
+- Advisory titles quoted in fix pull requests and the GitHub dashboard no
+  longer notify the GitHub accounts or link the issues they mention.
+- When the `cap` and `npm-audit` fixes run npm, they pass on only the
+  registry, sign-in and resolution settings of the project's `.npmrc`, and
+  none of the pipeline's tokens unless `.npmrc` names one. Before, a setting
+  such as `script-shell` in `.npmrc` could start a program that saw
+  `GITHUB_TOKEN`.
+- On Windows, the version lookup of the `npm-audit` fix quotes the version
+  range, which `cmd.exe` otherwise took for a redirect.
+- Azure DevOps: a personal access token in `SENTINEL_FIX_TOKEN` is sent the
+  way Microsoft documents it (Basic), so it signs in. The pipeline's own
+  token is sent as before.
+- Azure DevOps: auto-complete (`fix.autoMerge`) is only set when the default
+  branch has a required branch policy. Without one, the pull request would
+  complete at once instead of after its checks; the output says so, as on
+  GitHub.
+- Fix pull requests and the dashboard stay within GitHub's limit of 65,536
+  characters. Release notes that would go over it become links, and a text
+  that is still too long is cut at a line and says so. Before, GitHub
+  refused the text and the run failed.
+- The docs and the error message say that a `SENTINEL_FIX_TOKEN` needs
+  "Issues" write access when the dashboard is on, as the dashboard uses the
+  same token.
+- The `npm-audit` fix raises the range in every npm workspace that pins the
+  vulnerable version. When two workspaces pinned the same version, only the
+  first was raised, so npm could not move the package and nothing was fixed.
+- Two scans of one repository, for example of two apps, no longer close or
+  overwrite each other's fix pull requests and GitHub dashboard. Each pull
+  request and dashboard says which folder's scan it belongs to. Give each
+  scan its own `fix.branchPrefix`; until then, the second scan says that the
+  branch is taken.
+- In a repository with many pull requests, stack-sentinel finds its own
+  again. It read only the 100 most recently updated ones, so an older open
+  fix pull request could be missed and the run failed, or a declined one
+  was opened again.
+- A fix pull request that stack-sentinel closed itself, because its findings
+  were gone, no longer counts as declined. If the findings come back, for
+  example when an ignore rule ends, a new pull request opens. Pull requests
+  closed this way before this release still count as declined.
+- With `fix.autoMerge` set to `patch`, a pull request that a later run moves
+  to a bigger update, such as a new UI5 release line, no longer merges by
+  itself. Auto-merge is turned off before the new change is pushed.
+- The `npm-audit` fix no longer moves a pinned package to a release its
+  authors deprecated. It took lodash 4.18.0, marked "Bad release"; now it
+  takes 4.18.1.
+- The `npm-audit` fix moves only the packages its pull request lists, with
+  `npm update <packages>` instead of `npm audit fix`. Before, it also moved
+  vulnerable packages that an ignore rule covers, without saying so. If npm
+  has to move one anyway, because a listed package needs it, the pull
+  request says so.
+- Fix pull requests on GitHub read a `package-lock.json` over 1 MB. GitHub
+  sends such files without content, so the lockfile was left as it was
+  while the raised range in `package.json` went into the pull request, and
+  `npm ci` failed on it. A lockfile that cannot be read now also leaves
+  that range out.
+- A fix pull request on GitHub keeps the commits people add to it. Before,
+  the next run rebuilt the branch and threw them away. Now the pull request
+  is left as it is and says why; it is not closed or its branch deleted
+  either. Merging the default branch into it does not count.
+- Scanning a folder that does not exist, or a file instead of a folder, stops
+  with exit code 2 and says why. Before, a wrong `SENTINEL_PATH` scanned
+  nothing and reported OK.
+- The pipeline examples set up Node.js 26. Node.js 22 reaches end of life in
+  April 2027, so pipelines copied from the examples got a `node-version`
+  warning every week. Change `node-version` (GitHub) or `versionSpec`
+  (Azure DevOps) in your copy too.
+- The checks find more of what they missed before:
+  - `npm-audit` reports vulnerabilities in pre-release versions, such as
+    express 5.0.0-beta.1, and reads advisory ranges written with commas. An
+    advisory whose range it still cannot read is reported instead of
+    dropped, with no fixed version named.
+  - The version `npm-audit` names as the fix is checked against the other
+    advisories of the package, so it is no longer a version that is itself
+    vulnerable.
+  - `license` reads common names of the GNU licenses, such as GPL, GPLv3,
+    GPL-3 and AGPLv3, as their SPDX ids, so they no longer pass as fine.
+    "Proprietary" and similar words count as no license. The default deny
+    list also has the older OSL and EUPL versions.
+  - A project with a pnpm, Yarn or Bun lockfile and no `package-lock.json`
+    gets a warning that its packages are not checked for vulnerabilities, and
+    an info that their licenses are not checked, instead of a clean report.
+  - `cf-node-version` finds Node.js apps whose Node.js buildpack is not the
+    first of several, and mta.yaml modules written as flow maps or with more
+    space after the dash.
+  - `ui5-version` reads bootstrap URLs that start with `//` or load
+    `sap-ui-cachebuster/sap-ui-core.js`.
+  - `node-version` reads `FROM node` without a tag, codename tags such as
+    `node:iron-alpine`, tags pinned by digest, and `node-version` in a flow
+    map (`with: { node-version: 20 }`).
+- Fixes and advice are safer:
+  - A Docker image moves to a tag that exists: `node:20-buster-slim` becomes
+    `node:24-slim`, not `node:24-buster-slim`. An image pinned by digest, or
+    with no version in its tag, is not changed automatically.
+  - An override that allows less than the packages asking for it, such as an
+    exact version, may hold a package back on purpose. It is still reported,
+    but no longer removed by the `npm-overrides` fix.
+  - In a project deployed to Cloud Foundry, `.nvmrc`, pipelines, images and
+    `engines.node` move to the newest Node.js line the buildpack ships, not
+    to a newer one, so local builds and the deployed app stay on one line.
+  - `minReleaseAgeDays` also holds back a new Node.js line until it has been
+    in long-term support that many days.
+  - A UI5 version newer than every version in SAP's overview, such as a
+    future 2.x, is no longer told to move back to 1.x.
+  - The UI5 warnings "will be removed from the CDN" and "not a long-term
+    maintenance version" now say what to move to.
+  - A Node.js range in a pipeline or version file is no longer told to
+    change `engines.node`.
+
 ## 0.5.0 - 2026-11-25
 
 - The `cf-node-version` check handles a Node.js line that the Cloud Foundry
