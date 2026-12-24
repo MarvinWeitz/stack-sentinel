@@ -5,7 +5,7 @@ import { azureProvider } from './azure.js';
 import { githubProvider } from './github.js';
 import { releaseNotes } from './notes.js';
 import { refreshLockfiles } from './npm.js';
-import { GROUPS, applyGroup, belongsTo, closedByTool, describe, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
+import { GROUPS, applyGroup, belongsTo, closedByTool, describe, fitBody, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
 
 /** Changes the files in the scanned folder itself. Returns [{ group, files, skipped }]. */
 export async function applyFixes(report, root, { fixOn, only, runNpm, before }) {
@@ -143,8 +143,12 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, f
   }
   const merge = wantsMerge(applied);
   // Azure DevOps allows 4000 characters in a description: links only there
-  const changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
-  const body = pullRequestBody(group, applied, report, merge ? [...notes, AUTO_MERGE_ON] : notes, changes, { folder });
+  let changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
+  const describeAll = (withNotes) => pullRequestBody(group, applied, report, withNotes, changes, { folder });
+  const max = provider.maxBody ?? Infinity;
+  // release notes are the first to go when the description would be too long; then it is cut
+  if (describeAll(notes).length > max && provider.platform !== 'azure-devops') changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: false });
+  const body = fitBody(describeAll(merge ? [...notes, AUTO_MERGE_ON] : notes), max);
   let pr = open;
   let action = 'created';
   if (open) {
@@ -162,7 +166,7 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, f
     } catch (err) {
       more.autoMerge = false;
       log(`auto-merge not turned on for "${group.title}": ${err.message}`);
-      await provider.updatePullRequest(pr, { title: group.title, body: pullRequestBody(group, applied, report, notes, changes, { folder }) });
+      await provider.updatePullRequest(pr, { title: group.title, body: fitBody(describeAll(notes), max) });
     }
   }
   return { action, created: !open, title: group.title, more };

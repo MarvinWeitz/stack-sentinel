@@ -1,4 +1,4 @@
-import { folderMarker } from './fix/plan.js';
+import { fitBody, folderMarker } from './fix/plan.js';
 import { describeFiles, groupFindings } from './report.js';
 
 /**
@@ -105,7 +105,7 @@ export const dashboardTitle = (report, title) => title.replace('{project}', repo
 export async function updateDashboard(report, provider, { title, label, folder }) {
   const blocks = dashboardBlocks(report);
   const name = dashboardTitle(report, title);
-  const body = provider.platform === 'azure-devops' ? toHtml(blocks) : toMarkdown(blocks, { folder });
+  const body = provider.platform === 'azure-devops' ? toHtml(blocks) : fitBody(toMarkdown(blocks, { folder }), provider.maxBody ?? Infinity);
   const existing = await provider.findDashboard({ title: name, label, folder });
   if (!existing) return { action: 'created', url: (await provider.createDashboard({ title: name, body, label })).url };
   if (existing.title === name && existing.body === body) return { action: 'unchanged', url: existing.url };

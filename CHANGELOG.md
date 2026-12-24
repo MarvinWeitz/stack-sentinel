@@ -10,6 +10,10 @@ release notes.
 
 ## Unreleased
 
+- Fix pull requests and the dashboard stay within GitHub's limit of 65,536
+  characters. Release notes that would go over it become links, and a text
+  that is still too long is cut at a line and says so. Before, GitHub
+  refused the text and the run failed.
 - The docs and the error message say that a `SENTINEL_FIX_TOKEN` needs
   "Issues" write access when the dashboard is on, as the dashboard uses the
   same token.

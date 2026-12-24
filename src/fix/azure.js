@@ -1,3 +1,5 @@
+import { fitBody } from './plan.js';
+
 /**
  * Pull requests in Azure Repos, through its REST API alone: commits are made with the pushes
  * API, so no git client is needed. Azure Repos gives a pipeline no force push by default, so
@@ -56,11 +58,12 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
   let repository;
   const repo = async () => (repository ??= await call('GET', ''));
   const webUrl = async (id) => `${(await repo()).webUrl}/pullrequest/${id}`;
-  // descriptions are limited to 4000 characters; the last line is the marker, which must stay
-  const fit = (body) => (body.length <= 4000 ? body : `${body.slice(0, 3990 - body.split('\n').at(-1).length)}…\n${body.split('\n').at(-1)}`);
+  // descriptions are limited to 4000 characters; the marker lines at the end must stay
+  const fit = (body) => fitBody(body, 4000);
 
   return {
     platform: 'azure-devops',
+    maxBody: 4000,
 
     async defaultBranch() {
       return (await repo()).defaultBranch.replace(/^refs\/heads\//, '');

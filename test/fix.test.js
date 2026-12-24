@@ -10,7 +10,7 @@ import { TRAILER, githubProvider } from '../src/fix/github.js';
 import { azureProvider } from '../src/fix/azure.js';
 import { applyFixes, detectProvider, openPullRequests } from '../src/fix/index.js';
 import { refreshLockfiles } from '../src/fix/npm.js';
-import { applyGroup, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
+import { applyGroup, fitBody, marker, onlyPatches, planFixes, pullRequestBody, readMarker } from '../src/fix/plan.js';
 import { teamsPayload } from '../src/notifiers/webhook.js';
 import { resolveSettings } from '../src/settings.js';
 
@@ -230,6 +230,37 @@ test('the scans of two folders of one repository leave each other\'s pull reques
   const own = fakeProvider(await appFiles());
   await openPullRequests(report, fixture('app'), opts(own));
   assert.match(own.prs[0].body, /\n<!-- stack-sentinel-folder: test\/fixtures\/app -->$/);
+});
+
+test('a description too long for the platform is cut at a line, keeping its markers and closing a code block', () => {
+  const body = ['intro', '```', ...Array.from({ length: 500 }, (_, i) => `line ${i}`), '```', '---', '<!-- stack-sentinel-fix: ui5 1.148.12 -->', '<!-- stack-sentinel-folder: . -->'].join('\n');
+  assert.equal(fitBody(body, body.length), body);
+  const cut = fitBody(body, 1000);
+  assert.ok(cut.length <= 1000, cut.length);
+  assert.match(cut, /^intro\n```\nline 0\n/);
+  assert.match(cut, /\nline \d+\n```\n\n… The rest is cut to fit the length the platform allows; the JSON report has all of it\.\n<!-- stack-sentinel-fix: ui5 1\.148\.12 -->\n<!-- stack-sentinel-folder: \. -->$/);
+  assert.equal(readMarker(cut), 'ui5 1.148.12');
+});
+
+test('release notes that would make a description too long are left as links', async () => {
+  const finding = {
+    check: 'npm-audit', severity: 'error', file: 'package-lock.json', version: '1.0.0', message: 'a 1.0.0 is vulnerable.',
+    fix: { kind: 'npm-audit', name: 'a', to: '1.0.5' },
+  };
+  const lock = (v) => `${JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/a': { version: v } } })}\n`;
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-long-'));
+  await mkdir(join(root, '.git'));
+  const provider = { ...fakeProvider({ 'package.json': '{}\n', 'package-lock.json': lock('1.0.0') }), maxBody: 3000 };
+  const runNpm = async (args, cwd) => { if (args[0] === 'update') await writeFile(join(cwd, 'package-lock.json'), lock('1.0.5')); };
+  const fetchJson = async (url) => (url.includes('registry') ? { repository: 'github:o/a' }
+    : [1, 2, 3, 4, 5].map((p) => ({ tag_name: `v1.0.${p}`, body: 'x '.repeat(1400), html_url: `https://github.com/o/a/releases/v1.0.${p}` })));
+  const report = { project: 'p', toolVersion: '1', findings: [finding], checks: { run: ['npm-audit'] } };
+  await openPullRequests(report, root, { ...opts(provider), only: ['npm-audit'], runNpm, fetchJson, registry: 'https://registry' });
+  await rm(root, { recursive: true });
+  const { body } = provider.prs[0];
+  assert.ok(body.length <= 3000, body.length);
+  assert.doesNotMatch(body, /<details>/);
+  assert.match(body, /\[Release notes\]\(https:\/\/redirect\.github\.com\/o\/a\/releases\)/);
 });
 
 test('opens no more than fix.maxPullRequests, and skips a group whose changes do not apply', async () => {

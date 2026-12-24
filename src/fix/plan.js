@@ -124,6 +124,24 @@ export async function applyGroup(group, read) {
 
 const MARKER = 'stack-sentinel-fix';
 
+/**
+ * `body` cut to at most `max` characters, at a line, keeping the hidden marker lines at its
+ * end: GitHub refuses descriptions over 65,536 characters, Azure DevOps over 4000.
+ */
+export function fitBody(body, max) {
+  if (body.length <= max) return body;
+  const lines = body.split('\n');
+  let keep = lines.length;
+  while (keep > 0 && lines[keep - 1].startsWith('<!-- stack-sentinel-')) keep--;
+  const tail = lines.slice(keep).join('\n');
+  const note = '\n\n… The rest is cut to fit the length the platform allows; the JSON report has all of it.';
+  let text = lines.slice(0, keep).join('\n').slice(0, Math.max(0, max - tail.length - note.length - 8));
+  text = text.slice(0, Math.max(0, text.lastIndexOf('\n')));
+  // a cut inside a code block would turn the rest into code
+  if ((text.match(/^```/gm) ?? []).length % 2) text += '\n```';
+  return `${text}${note}\n${tail}`;
+}
+
 /** The hidden line in a pull request description that says what it moves to. */
 export const marker = (group) => `<!-- ${MARKER}: ${group.signature} -->`;
 export const readMarker = (body) => new RegExp(`<!-- ${MARKER}: (.*?) -->`).exec(body ?? '')?.[1] ?? null;

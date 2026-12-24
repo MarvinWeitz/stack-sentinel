@@ -81,6 +81,8 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
 
   return {
     platform: 'github',
+    /** The longest description or issue text GitHub takes. */
+    maxBody: 65536,
 
     async defaultBranch() {
       return (await repoInfo()).default_branch;

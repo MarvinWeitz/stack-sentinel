@@ -399,7 +399,10 @@ Cloud Foundry, which would be a guess.
   `#123` references are broken, and GitHub links go through
   `redirect.github.com`. On GitHub Actions the requests use the pipeline's
   token, against the API's rate limit for anonymous use. On Azure DevOps,
-  whose descriptions hold 4000 characters, there are links only. Release
+  whose descriptions hold 4000 characters, there are links only, and on
+  GitHub too when the notes would make the description longer than the
+  65,536 characters GitHub takes. A description or dashboard that is still
+  too long is cut at a line, and says so. Release
   notes that cannot be read become a link; they never stop a pull request.
 - **Wait before moving to a new release** with `minReleaseAgeDays`, like
   Renovate's `minimumReleaseAge`: `SENTINEL_MIN_RELEASE_AGE_DAYS=3` moves
