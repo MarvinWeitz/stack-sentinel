@@ -312,9 +312,9 @@ The GitHub example gives the tool write access only when it needs it: its
 when the variable `SENTINEL_FIX_MODE` is `pr` or `SENTINEL_DASHBOARD_ENABLED`
 is `true`.
 
-This repository runs the GitHub example on itself, unchanged
-(`.github/workflows/stack-sentinel.yml`), and a test keeps the two files
-identical.
+This repository runs the GitHub example on itself
+(`.github/workflows/stack-sentinel.yml`). A test keeps the two files
+identical, except that the actions are pinned to a commit here.
 
 GitHub disables scheduled workflows in public repositories after 60 days
 without repository activity. That rule applies to public repositories only,

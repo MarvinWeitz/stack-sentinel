@@ -151,9 +151,12 @@ test('README usage and pipeline examples install the latest npm release by defau
   }
 });
 
-test('this repository runs the GitHub pipeline example on itself, unchanged', async () => {
-  // so the example customers copy is one that is known to run
-  assert.equal(await readFile(path('../.github/workflows/stack-sentinel.yml'), 'utf8'), await readFile(path('../examples/github-actions.yml'), 'utf8'));
+test('this repository runs the GitHub pipeline example on itself, unchanged except for pinned actions', async () => {
+  // so the example customers copy is one that is known to run. The actions are pinned to a commit
+  // here, where Dependabot updates them; the example names only their major version.
+  const workflow = await readFile(path('../.github/workflows/stack-sentinel.yml'), 'utf8');
+  const unpinned = workflow.replace(/@[0-9a-f]{40} # (v\d+)\.\d+\.\d+$/gm, '@$1');
+  assert.equal(unpinned, await readFile(path('../examples/github-actions.yml'), 'utf8'));
 });
 
 test('text output shows one line per problem with the affected files', async () => {

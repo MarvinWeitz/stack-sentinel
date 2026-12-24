@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release in case it is broken or compromised. Security updates do
+    # not wait.
+    cooldown:
+      default-days: 7
     groups:
       actions-minor-and-patch:
         update-types: [minor, patch]
@@ -12,6 +16,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week after a release in case it is broken or compromised. Security updates do
+    # not wait.
+    cooldown:
+      default-days: 7
     groups:
       devcontainers-minor-and-patch:
         update-types: [minor, patch]

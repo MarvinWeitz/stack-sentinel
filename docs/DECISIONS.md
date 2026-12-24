@@ -127,6 +127,9 @@ mapped by name and never taken from variables.
 **This repository runs the GitHub example on itself.** The example had never
 run anywhere. Running the identical file here, with a test that keeps the two
 copies the same, means the file customers copy is one that is known to work.
+Since 2026-12-24 the actions in the copy here are pinned to a commit, as in
+every cbs-consulting repository. The example keeps the major version
+(`@v7`), because a pinned commit goes stale in a project without Dependabot.
 
 **A shared config sits between the project's settings and the defaults.**
 With every project reporting from the inside, changing a policy for all

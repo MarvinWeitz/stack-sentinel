@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   test:
-    name: Test features (Node ${{ matrix.node }})
+    name: Test (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -28,7 +28,7 @@ jobs:
     # The single check that branch protection requires, so the rule does not have to list
     # every Node version in the matrix. always() makes it run, and fail, when a test job
     # fails; a skipped required check would count as passing.
-    name: Test features
+    name: Test
     needs: test
     if: always()
     runs-on: ubuntu-latest

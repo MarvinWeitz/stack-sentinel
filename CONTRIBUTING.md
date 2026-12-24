@@ -4,7 +4,8 @@ Thank you for helping to improve `@cbs-consulting/stack-sentinel`. This guide
 explains how to propose a change. The [Contributing](README.md#contributing)
 section of the README explains how to add a check and how the tests work, and
 [docs/DECISIONS.md](docs/DECISIONS.md) explains why the tool works the way it
-does.
+does. [AGENTS.md](AGENTS.md) sums up the layout and the rules that tests and CI
+enforce, for people and coding agents alike.
 
 By taking part in this project you agree to follow our
 [Code of Conduct](CODE_OF_CONDUCT.md). To report a security problem, follow the
@@ -46,8 +47,8 @@ of `main` and the pull requests queued ahead of it, and merges it when the
 checks pass there too. You don't have to update your branch with `main`
 first.
 
-Dependabot's minor and patch updates are approved and queued automatically
-once their checks pass; major updates wait for a maintainer.
+A maintainer adds Dependabot's updates to the merge queue once their checks
+pass. Nothing merges on its own.
 
 The maintainer's own pull requests are approved by a workflow, so they can
 enter the queue without a second person. Everyone else's need a review.
