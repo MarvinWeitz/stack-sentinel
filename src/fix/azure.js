@@ -1,3 +1,5 @@
+import { fitBody } from './plan.js';
+
 /**
  * Pull requests in Azure Repos, through its REST API alone: commits are made with the pushes
  * API, so no git client is needed. Azure Repos gives a pipeline no force push by default, so
@@ -11,6 +13,10 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
   const projectApi = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis/wit`;
   const base = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repositoryId)}`;
   const heads = (branch) => `refs/heads/${branch}`;
+  const projectRoot = `${collectionUri.replace(/\/*$/, '/')}${encodeURIComponent(project)}/_apis`;
+  // $(System.AccessToken) is a JWT and goes as Bearer; a personal access token goes as Basic
+  // with an empty user name, as Microsoft documents it
+  const authorization = /^eyJ[\w-]*\.[\w-]*\.[\w-]*$/.test(token) ? `Bearer ${token}` : `Basic ${Buffer.from(`:${token}`).toString('base64')}`;
 
   async function call(method, path, body, { allow404 = false, root = base, contentType = 'application/json' } = {}) {
     const sep = path.includes('?') ? '&' : '?';
@@ -18,7 +24,7 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
       method,
       headers: {
         accept: 'application/json',
-        authorization: `Bearer ${token}`,
+        authorization,
         ...(body ? { 'content-type': contentType } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -56,11 +62,12 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
   let repository;
   const repo = async () => (repository ??= await call('GET', ''));
   const webUrl = async (id) => `${(await repo()).webUrl}/pullrequest/${id}`;
-  // descriptions are limited to 4000 characters; the last line is the marker, which must stay
-  const fit = (body) => (body.length <= 4000 ? body : `${body.slice(0, 3990 - body.split('\n').at(-1).length)}…\n${body.split('\n').at(-1)}`);
+  // descriptions are limited to 4000 characters; the marker lines at the end must stay
+  const fit = (body) => fitBody(body, 4000);
 
   return {
     platform: 'azure-devops',
+    maxBody: 4000,
 
     async defaultBranch() {
       return (await repo()).defaultBranch.replace(/^refs\/heads\//, '');
@@ -68,10 +75,21 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
 
     readFile,
 
-    async findPullRequests(prefix) {
-      const prs = await call('GET', '/pullrequests?searchCriteria.status=all&$top=100');
-      return Promise.all(prs.value
-        .filter((pr) => pr.sourceRefName.startsWith(heads(prefix)))
+    /** The active pull requests whose branch starts with `prefix`, and all of `branches`, asked for by branch. */
+    async findPullRequests(prefix, branches = []) {
+      const found = new Map();
+      const add = (prs) => {
+        for (const pr of prs) if (pr.sourceRefName.startsWith(heads(prefix))) found.set(pr.pullRequestId, pr);
+      };
+      for (let page = 0; page < 20; page++) {
+        const prs = (await call('GET', `/pullrequests?searchCriteria.status=active&$top=100&$skip=${page * 100}`)).value;
+        add(prs);
+        if (prs.length < 100) break;
+      }
+      for (const branch of branches) {
+        add((await call('GET', `/pullrequests?searchCriteria.status=all&searchCriteria.sourceRefName=${encodeURIComponent(heads(branch))}&$top=100`)).value);
+      }
+      return Promise.all([...found.values()]
         .map(async (pr) => ({
           id: pr.pullRequestId, branch: pr.sourceRefName.replace(/^refs\/heads\//, ''), state: state(pr),
           title: pr.title, body: pr.description ?? '', url: await webUrl(pr.pullRequestId),
@@ -109,16 +127,30 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
       return { id: pr.pullRequestId, url: await webUrl(pr.pullRequestId) };
     },
 
-    /** Sets the pull request to complete by itself once its branch policies pass. */
+    /**
+     * Sets the pull request to complete by itself once its branch policies pass. Without a
+     * blocking policy on the target branch it would complete at once, so it is refused then,
+     * as GitHub refuses auto-merge without required checks.
+     */
     async enableAutoMerge(pr) {
+      const target = (await repo()).defaultBranch;
+      const policies = await call('GET', `/git/policy/configurations?repositoryId=${encodeURIComponent(repositoryId)}&refName=${encodeURIComponent(target)}`, undefined, { root: projectRoot });
+      if (!(policies.value ?? []).some((p) => p.isEnabled && p.isBlocking && !p.isDeleted)) {
+        throw new Error(`auto-complete needs a required branch policy, such as build validation, on ${target.replace(/^refs\/heads\//, '')}; without one the pull request would complete at once`);
+      }
       const res = await fetchImpl(`${collectionUri.replace(/\/*$/, '/')}_apis/connectionData`, {
-        headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+        headers: { accept: 'application/json', authorization },
         signal: AbortSignal.timeout(timeoutSeconds * 1000),
       });
       if (!res.ok) throw new Error(`Azure DevOps answered GET /_apis/connectionData with HTTP ${res.status}`);
       const me = (await res.json()).authenticatedUser?.id;
       if (!me) throw new Error('Azure DevOps did not say who the token belongs to');
       await call('PATCH', `/pullrequests/${pr.id}`, { autoCompleteSetBy: { id: me }, completionOptions: { mergeStrategy: 'squash', deleteSourceBranch: true } });
+    },
+
+    /** Takes the pull request's auto-complete away again. */
+    async disableAutoMerge(pr) {
+      await call('PATCH', `/pullrequests/${pr.id}`, { autoCompleteSetBy: { id: '00000000-0000-0000-0000-000000000000' } });
     },
 
     async updatePullRequest(pr, { title, body }) {

@@ -267,7 +267,9 @@ function lockfileFix({ graph, targets }, pkg, fixed, lockfile) {
       const range = parseRange(edge.range);
       if (!range || satisfies(range, parts(fixed))) continue;
       if (!graph.roots.has(edge.from)) return {};
-      if (!raise.some((r) => r.from === edge.range)) raise.push({ manifest: manifestOf(lockfile, edge.from), from: edge.range, to: raisedRange(edge.range, fixed) });
+      // two workspaces can pin the same version: each package.json is raised
+      const manifest = manifestOf(lockfile, edge.from);
+      if (!raise.some((r) => r.manifest === manifest && r.from === edge.range)) raise.push({ manifest, from: edge.range, to: raisedRange(edge.range, fixed) });
     }
   }
   return { fix: { kind: 'npm-audit', name: pkg.name, to: fixed, ...(raise.length ? { raise } : {}) } };

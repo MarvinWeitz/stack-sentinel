@@ -6,6 +6,9 @@ test('text from other repositories notifies nobody and links no issues there', (
   const out = quote('Thanks @alice (#123, owner/repo#9) see https://github.com/x/y/pull/4 and a@b.c, &#35;');
   assert.equal(out, 'Thanks @​alice (#​123, owner/repo#​9) see https://redirect.github.com/x/y/pull/4 and a@b.c, &#35;');
   assert.equal(quote('one two three', 9), 'one two …');
+  // a cut inside a code block or a comment closes it, so the rest of the pull request stays text
+  assert.equal(quote('Fixed:\n```js\nconst a = 1;\nconst b = 2;\n```\nDone', 25), 'Fixed:\n```js\nconst a = …\n```');
+  assert.equal(quote('Text <!-- hidden note that goes on and on', 20), 'Text <!-- hidden … -->');
 });
 
 test('finds the GitHub repository and the version a release tag names', () => {

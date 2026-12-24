@@ -1,5 +1,7 @@
+import { posix } from 'node:path';
 import { atLeast } from '../severity.js';
 import { applyFix } from './edits.js';
+import { unmention } from './notes.js';
 
 /**
  * Fixes are grouped by what they change, one pull request per group. A group's id is part of
@@ -95,22 +97,46 @@ export function describe(id, changes) {
 
 /**
  * Applies a group's changes to the files as `read(file)` returns them (null for a missing
- * file). Returns { files: Map(file -> new text), applied: [change], skipped: [{ change, reason }] }.
+ * file, NOT_UTF8 for one that is not UTF-8 text). Returns { files: Map(file -> new text), applied: [change], skipped: [{ change, reason }] }.
  * Files that end up as they were are left out of `files`.
  */
+/** What a reader gives for a file that is not UTF-8: editing it as text would damage it (umlauts in Latin-1 HTML). */
+export const NOT_UTF8 = Symbol('not UTF-8');
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+/** A file's bytes as text, or NOT_UTF8. */
+export const decodeText = (bytes) => {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    return NOT_UTF8;
+  }
+};
+
+const outside = (file) => {
+  const path = posix.normalize(String(file).replace(/\\/g, '/'));
+  return posix.isAbsolute(path) || /^[a-z]:/i.test(path) || path === '..' || path.startsWith('../');
+};
+
 export async function applyGroup(group, read) {
   const texts = new Map();
   const before = new Map();
   const applied = [];
   const skipped = [];
   for (const change of group.changes) {
+    // a path from a lockfile is the project's text, and "../" in it must not reach other folders
+    if (outside(change.file)) {
+      skipped.push({ change, reason: 'it is outside the scanned folder' });
+      continue;
+    }
     if (!texts.has(change.file)) {
       const text = await read(change.file);
       texts.set(change.file, text);
       before.set(change.file, text);
     }
     const text = texts.get(change.file);
-    const result = text == null ? { skipped: 'file not found' } : applyFix(text, change.finding);
+    const result = text == null ? { skipped: 'file not found' }
+      : text === NOT_UTF8 ? { skipped: 'it is not UTF-8 text, and changing it would damage its other characters' }
+        : applyFix(text, change.finding);
     if (result.skipped) {
       skipped.push({ change, reason: result.skipped });
       continue;
@@ -118,31 +144,67 @@ export async function applyGroup(group, read) {
     texts.set(change.file, result.text);
     applied.push(change);
   }
-  const files = new Map([...texts].filter(([file, text]) => text != null && text !== before.get(file)));
+  const files = new Map([...texts].filter(([file, text]) => typeof text === 'string' && text !== before.get(file)));
   return { files, applied, skipped };
 }
 
 const MARKER = 'stack-sentinel-fix';
 
+/**
+ * `body` cut to at most `max` characters, at a line, keeping the hidden marker lines at its
+ * end: GitHub refuses descriptions over 65,536 characters, Azure DevOps over 4000.
+ */
+export function fitBody(body, max) {
+  if (body.length <= max) return body;
+  const lines = body.split('\n');
+  let keep = lines.length;
+  while (keep > 0 && lines[keep - 1].startsWith('<!-- stack-sentinel-')) keep--;
+  const tail = lines.slice(keep).join('\n');
+  const note = '\n\n… The rest is cut to fit the length the platform allows; the JSON report has all of it.';
+  let text = lines.slice(0, keep).join('\n').slice(0, Math.max(0, max - tail.length - note.length - 8));
+  text = text.slice(0, Math.max(0, text.lastIndexOf('\n')));
+  // a cut inside a code block would turn the rest into code
+  if ((text.match(/^```/gm) ?? []).length % 2) text += '\n```';
+  return `${text}${note}\n${tail}`;
+}
+
 /** The hidden line in a pull request description that says what it moves to. */
 export const marker = (group) => `<!-- ${MARKER}: ${group.signature} -->`;
 export const readMarker = (body) => new RegExp(`<!-- ${MARKER}: (.*?) -->`).exec(body ?? '')?.[1] ?? null;
+/**
+ * The description of a pull request the tool closes itself, because its findings are gone:
+ * the marker is renamed, so the closed pull request does not count as declined if they return.
+ */
+export const closedByTool = (body) => (body ?? '').replace(`<!-- ${MARKER}: `, `<!-- ${MARKER}-closed: `);
 
-/** Pull request description: what changes where, and why; `releaseNotes` are lines from notes.js. */
-export function pullRequestBody(group, applied, report, notes = [], releaseNotes = []) {
+/**
+ * The hidden line that says which folder's scan a pull request or dashboard belongs to ("." for
+ * the repository's top), so two scans of one repository leave each other's alone.
+ */
+export const folderMarker = (folder) => `<!-- stack-sentinel-folder: ${folder || '.'} -->`;
+export const readFolder = (body) => /<!-- stack-sentinel-folder: (.*?) -->/.exec(body ?? '')?.[1] ?? null;
+/** Is a pull request or dashboard with `body` this scan's? One from before the folder line counts as anyone's. */
+export const belongsTo = (body, folder) => [null, folder || '.'].includes(readFolder(body));
+
+/**
+ * Pull request description: what changes where, and why; `releaseNotes` are lines from notes.js.
+ * `folder` is the scanned folder in the repository.
+ */
+export function pullRequestBody(group, applied, report, notes = [], releaseNotes = [], { folder } = {}) {
   const rows = applied.map(({ file, finding }) => {
     const version = finding.fix.from ?? finding.version;
     const from = version ? `\`${version}\`` : 'not set';
     const what = finding.fix.to ? `${from} → \`${finding.fix.to}\`` : 'removed';
-    return `| \`${file}\` | ${what} | ${finding.message.replace(/\|/g, '\\|')} |`;
+    // findings can quote advisory titles, which other people wrote
+    return `| \`${file}\` | ${what} | ${unmention(finding.message).replace(/\|/g, '\\|')} |`;
   });
-  const why = [...new Set(applied.map((c) => c.finding.recommendation).filter(Boolean))];
+  const why = [...new Set(applied.map((c) => c.finding.recommendation).filter(Boolean))].map(unmention);
   const after = {
     'npm-overrides': ['', 'Run `npm install` afterwards to check that the lockfile still agrees.'],
     cap: ['', 'A new major version can need changes to the code: read the [release notes](https://cap.cloud.sap/docs/releases/) '
       + 'and run the tests before merging. This is why it opens as a draft.'],
-    'npm-audit': ['', 'The lockfile was written by `npm audit fix --package-lock-only --ignore-scripts`, which can move other packages '
-      + 'within their ranges too. Run the tests before merging.'],
+    'npm-audit': ['', 'The lockfile was written by `npm update <packages> --package-lock-only --ignore-scripts`, which moves only these packages '
+      + 'and what they need within the ranges that ask for them. Run the tests before merging.'],
   }[group.id] ?? [];
   return [
     `stack-sentinel found ${applied.length === 1 ? 'a version' : 'versions'} to change in ${report.project}.`,
@@ -160,6 +222,7 @@ export function pullRequestBody(group, applied, report, notes = [], releaseNotes
       + 'Each run updates this pull request while the findings remain, and closes it when they are gone. '
       + 'Close it without merging to skip these versions; a newer version opens a new one.',
     marker(group),
+    ...(folder === undefined ? [] : [folderMarker(folder)]),
   ].join('\n');
 }
 

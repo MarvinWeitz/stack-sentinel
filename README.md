@@ -40,9 +40,10 @@ and run `stack-sentinel` instead.
 
 Run `stack-sentinel --help` for the flags and see [Settings](#settings) for
 everything that can be changed. Exit code is `1` when a finding
-reaches `--fail-on` (default `error`), `2` when the tool itself fails.
-`npx` also exits with `1` when it cannot install the tool, so the pipeline
-examples install it in a step of its own first.
+reaches `--fail-on` (default `error`), `2` when the tool itself fails or
+the folder to scan does not exist. `npx` also exits with `1` when it cannot
+install the tool, so the pipeline examples install it in a step of its own
+first.
 
 To run it every week in a project's pipeline, copy one of the
 [examples](#scheduling) and set the webhook address as a secret. Nothing in
@@ -368,12 +369,18 @@ made when `fix.groups` names them:
 | Group | What is changed |
 | --- | --- |
 | `cap` | A CAP package (`cap-version`) on an old major moves to `^<current major>` in `package.json`, and the lockfile next to it is updated with `npm install --package-lock-only --ignore-scripts`. It opens as a **draft**, as a new major can need code changes (see the [CAP release notes](https://cap.cloud.sap/docs/releases/)) |
-| `npm-audit` | Vulnerable packages that `npm audit fix` can move on its own, after raising a range the project's own `package.json` pins below the fix to the oldest published release that fixes it (`"lodash": "4.17.20"` becomes `"4.18.0"`), are moved with `npm install` and `npm audit fix`, both with `--package-lock-only --ignore-scripts`. A package that a dependency's own range or a bundled copy holds back is left to a person, and so is a package npm did not move |
+| `npm-audit` | Vulnerable packages that npm can move within the ranges that ask for them, after raising a range the project's own `package.json` pins below the fix to the oldest published release that fixes it and is not deprecated (`"lodash": "4.17.20"` becomes `"4.18.1"`, as 4.18.0 is marked "Bad release"), are moved with `npm install` and `npm update <packages>`, both with `--package-lock-only --ignore-scripts`. Only the packages in the pull request move, with what they need, so a vulnerability an ignore rule covers stays as it is; if npm has to move it anyway, the pull request says so. A package that a dependency's own range or a bundled copy holds back is left to a person, and so is a package npm did not move |
 
 npm runs in a temporary folder with only `package-lock.json`, `.npmrc` and
 the `package.json` files the lockfile covers (the project's and those of its
 npm workspaces), so no packages are installed and no package scripts run. It
 needs `npm` on the path and access to the registry, as an `npm install` has.
+From `.npmrc` it gets only the settings for registries, signing in to them,
+proxies, certificates and how dependencies are resolved (such as
+`legacy-peer-deps`); others, such as `script-shell` or `git`, could start a
+program and are left out. The pipeline's tokens and the `SENTINEL_`
+variables are not passed to npm, unless `.npmrc` names one, as in
+`//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}`.
 
 Nothing else is changed automatically: not `minUI5Version`, which states
 which versions an app supports, and not a missing `"engines.node"` outside
@@ -385,7 +392,14 @@ Cloud Foundry, which would be a guess.
   while the findings remain, for example to a newer patch, and closes it when
   they are gone.
 - **Closing a pull request without merging** skips those versions: the next
-  run opens a new one only when there is a newer version to move to.
+  run opens a new one only when there is a newer version to move to. A pull
+  request that stack-sentinel closed itself, because its findings were gone,
+  does not count: if they come back, a new one opens.
+- **Commits you add are kept.** Once a fix branch has a commit from someone
+  else, for example code changes for a new CAP major, stack-sentinel stops
+  updating that pull request and says so in it. Merge or close it as it is,
+  or remove those commits to let stack-sentinel take it over again. Merging
+  the default branch into it ("Update branch") does not count.
 - **The edits are made to the default branch** as it is at the time of the
   run. A change whose file no longer holds the version the scan saw is left
   out.
@@ -404,9 +418,13 @@ Cloud Foundry, which would be a guess.
   auto-merge" and a branch protection rule with required checks, and since
   checks do not start for pull requests opened with `GITHUB_TOKEN`, a
   `SENTINEL_FIX_TOKEN`. On Azure DevOps it sets the pull request to complete
-  by itself once its branch policies pass. If it cannot be turned on, the
-  pull request stays open and the output says why. Draft pull requests
-  (`cap`) are never set to merge.
+  by itself once its branch policies pass, and needs a required policy, such
+  as build validation, on the default branch, without which it would
+  complete at once. If it cannot be turned on, the
+  pull request stays open and the output says why. When a later run moves
+  the pull request beyond what `fix.autoMerge` allows, for example from a
+  patch to a new release line, auto-merge is turned off before the new
+  change is pushed. Draft pull requests (`cap`) are never set to merge.
 - **Release notes** are part of each pull request: links to the SAPUI5
   change log of the new version, the Node.js change log of the new major and
   the CAP release notes. A UI5 update also links the changes between the old
@@ -419,7 +437,10 @@ Cloud Foundry, which would be a guess.
   `#123` references are broken, and GitHub links go through
   `redirect.github.com`. On GitHub Actions the requests use the pipeline's
   token, against the API's rate limit for anonymous use. On Azure DevOps,
-  whose descriptions hold 4000 characters, there are links only. Release
+  whose descriptions hold 4000 characters, there are links only, and on
+  GitHub too when the notes would make the description longer than the
+  65,536 characters GitHub takes. A description or dashboard that is still
+  too long is cut at a line, and says so. Release
   notes that cannot be read become a link; they never stop a pull request.
 - **Wait before moving to a new release** with `minReleaseAgeDays`, like
   Renovate's `minimumReleaseAge`: `SENTINEL_MIN_RELEASE_AGE_DAYS=3` moves
@@ -432,7 +453,14 @@ Cloud Foundry, which would be a guess.
   vulnerability whose only fix is newer stays open, and the pull request
   says so. Node.js fixes name a major version, not a release, and are not
   held back. It is off (`0`) by default, and applies to security fixes too.
-- **At most `fix.maxPullRequests`** (default 5) are open at a time.
+- **Two scans in one repository**, such as two apps with a pipeline and a
+  `SENTINEL_PATH` each, need a `fix.branchPrefix` each
+  (`SENTINEL_FIX_BRANCH_PREFIX=stack-sentinel/orders/`), as the branch names
+  are otherwise the same. Each pull request says which folder's scan opened
+  it: another scan never updates or closes it, and says when a branch it
+  would use is taken.
+- **At most `fix.maxPullRequests`** (default 5) are open at a time, counted
+  over every scan of the repository.
 - **Moving to a new release line** (UI5 1.120 to 1.148, Node.js 20 to 24) is a normal pull
   request too. The project's own checks on the pull request are what show
   whether the app still works.
@@ -445,9 +473,9 @@ Cloud Foundry, which would be a guess.
 | --- | --- | --- |
 | Turn it on | Variable `SENTINEL_FIX_MODE` = `pr` | Pipeline variable `SENTINEL_FIX_MODE` = `pr` |
 | Allow it once | Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" | Project settings → Repositories → the repository → Security → the project's build service: "Contribute" and "Contribute to pull requests" |
-| Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example |
-| The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access | Run as usual |
-| An open pull request after the default branch moved | Rebuilt on top of the default branch | Gets a commit on top, because pipelines may not force-push |
+| Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example. A personal access token in `SENTINEL_FIX_TOKEN` works too |
+| The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access, and "Issues" write access if the [dashboard](#dashboard) is on, as it uses the same token | Run as usual |
+| An open pull request after the default branch moved | Rebuilt on top of the default branch, unless someone else added commits to it | Gets a commit on top, because pipelines may not force-push |
 
 The examples already carry the permissions and the token mapping, so turning
 it on needs no change to the pipeline file.
@@ -468,6 +496,10 @@ links it.
   text, so edits to it are lost; change the project instead.
 - **Closing it does not stop it**: the next run opens a new one. Turn
   `dashboard.enabled` off to stop.
+- **Two scans in one repository** keep one each. On GitHub each issue says
+  which folder's scan it belongs to. On Azure DevOps the work item is found
+  by its title, so give each scan its own `SENTINEL_PROJECT` or
+  `dashboard.title`.
 - It is written after the fix pull requests, so it links the ones this run
   opened. It does not depend on `fix.mode`.
 - If it cannot be written, the report is still sent, and the run then exits
@@ -477,7 +509,7 @@ links it.
 | --- | --- | --- |
 | What it is | An issue with the label `stack-sentinel` | A work item of type `Task` (`dashboard.workItemType`) with the tag `stack-sentinel`, in the pipeline's project |
 | Allow it once | `issues: write` in the workflow's permissions (the example has it) | The project's build service needs "Edit work items in this node" on the area path (Project settings → Project configuration → Areas) |
-| Token | `GITHUB_TOKEN` or `SENTINEL_FIX_TOKEN` | `$(System.AccessToken)`, mapped in the example |
+| Token | `GITHUB_TOKEN`, or `SENTINEL_FIX_TOKEN` when it is set, which then needs "Issues" write access | `$(System.AccessToken)`, mapped in the example |
 
 <a id="heartbeat"></a>
 

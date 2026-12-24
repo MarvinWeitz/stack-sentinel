@@ -232,4 +232,11 @@ test('a fix for the fix pull requests only where npm can do it alone, after rais
   const workspaces = { lockfileVersion: 3, packages: { '': { workspaces: ['p'] }, p: { name: 'p', version: '1.0.0', dependencies: { vuln: '1.0.0' } }, 'node_modules/p': { link: true, resolved: 'p' }, 'node_modules/vuln': { version: '1.0.0' } } };
   assert.deepEqual(evaluate('package-lock.json', installedPackages(workspaces), madeAdvisories, policy, dependencyGraph(workspaces))[0].fix,
     { kind: 'npm-audit', name: 'vuln', to: '1.1.0', raise: [{ manifest: 'p/package.json', from: '1.0.0', to: '1.1.0' }] });
+  // two workspaces that pin the same version are both raised
+  const two = { lockfileVersion: 3, packages: { '': { workspaces: ['p', 'q'] },
+    p: { name: 'p', version: '1.0.0', dependencies: { vuln: '1.0.0' } }, q: { name: 'q', version: '1.0.0', dependencies: { vuln: '1.0.0' } },
+    'node_modules/p': { link: true, resolved: 'p' }, 'node_modules/q': { link: true, resolved: 'q' }, 'node_modules/vuln': { version: '1.0.0' } } };
+  assert.deepEqual(evaluate('package-lock.json', installedPackages(two), madeAdvisories, policy, dependencyGraph(two))[0].fix.raise, [
+    { manifest: 'p/package.json', from: '1.0.0', to: '1.1.0' }, { manifest: 'q/package.json', from: '1.0.0', to: '1.1.0' },
+  ]);
 });

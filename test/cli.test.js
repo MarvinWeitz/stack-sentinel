@@ -268,6 +268,15 @@ test('the project config file can name the shared config, relative to itself', a
   assert.match(r.stdout, /^project\s+"Customer A \/ Orders"\s+\[config\]$/m);
 });
 
+test('a folder that does not exist, or a file, stops the run with exit code 2 instead of scanning nothing', async () => {
+  const missing = await run([path('./fixtures/no-such-folder')]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.stderr, /Cannot scan .*no-such-folder, because it does not exist\. Check the path/);
+  const file = await run([path('./fixtures/versionoverview.json')]);
+  assert.equal(file.code, 2);
+  assert.match(file.stderr, /because it is not a folder/);
+})
+
 test('a shared config that cannot be used stops the run with exit code 2', async () => {
   const missing = await run([path('./fixtures/btp-app')], { SENTINEL_SHARED_CONFIG: `${base}/nowhere`, SENTINEL_HEARTBEAT_URL: `${base}/beat` });
   assert.equal(missing.code, 2);

@@ -602,18 +602,28 @@ lockfile correctly; a hand-written one would be a guess. When asked for
 (`fix.groups` names `cap` or `npm-audit`, neither is on by default), npm runs
 with `--package-lock-only --ignore-scripts` in a temporary folder holding
 only `package.json`, `package-lock.json` and `.npmrc`: nothing is installed,
-no package scripts run, and the checkout is not touched. The scan itself
+no package scripts run, and the checkout is not touched. Anyone who can push
+to the project can write its `.npmrc`, and the pipeline holds a token that
+can write to the repository, so `.npmrc` is cut down to an allow list of
+registry, sign-in and resolution settings (no `script-shell`, `git` or
+`node-options`, which could start a program), and npm runs without the
+pipeline's tokens unless `.npmrc` names one for a private registry. The scan itself
 still starts no process. For a lockfile that covers npm workspaces, every
 workspace's `package.json` goes into the folder too, found from the
 lockfile's own list of them, so npm sees the whole project. `cap` opens as a
 draft, because a new major can need code changes, and is never set to
-auto-merge. `npm-audit` only takes findings where `npm audit fix` can do the
+auto-merge. `npm-audit` only takes findings where npm can do the
 work after raising a range in the project's or a workspace's own `package.json`, keeping its
-style (exact stays exact, `~` stays `~`); afterwards it checks that each
-package moved, and drops what npm left, with its raised range, so a
-`package.json` never asks for what the lockfile does not hold. `npm audit
-fix` may move other packages within their ranges too; the pull request says
-so.
+style (exact stays exact, `~` stays `~`). A raised range moves to the oldest
+published release that fixes it and that its authors have not deprecated,
+as lodash 4.18.0 shows ("Bad release"). npm then runs `npm update` with the
+names of the vulnerable packages, not `npm audit fix`: audit fix moves every
+vulnerable package it can, including the ones an ignore rule covers, which
+the team decided to leave alone and the pull request would not list.
+Afterwards it checks that each package moved, and drops what npm left, with
+its raised range, so a `package.json` never asks for what the lockfile does
+not hold. If npm had to move an ignored package for another one, the pull
+request says so.
 
 **For Node.js, what Cloud Foundry ships wins.** `node-version` recommends the
 newest long-term support release, `cf-node-version` the line the buildpack

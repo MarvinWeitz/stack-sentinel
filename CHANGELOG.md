@@ -38,6 +38,80 @@ release notes.
   says that the job log shows all repository variables.
 - The GitHub release of a version is published only once the version is
   approved on npm. Only commits on `main` can be released.
+- Release notes cut short inside a code block no longer turn the rest of
+  the fix pull request into code.
+- A file that is not UTF-8 text, such as an HTML page saved as Latin-1, is
+  left as it is and the output says why. Before, fixing its UI5 version
+  damaged its umlauts.
+- Fixes never change a file outside the scanned folder. A crafted
+  `package-lock.json` could name a `package.json` above it, which
+  `--fix apply` would then have changed.
+- Advisory titles quoted in fix pull requests and the GitHub dashboard no
+  longer notify the GitHub accounts or link the issues they mention.
+- When the `cap` and `npm-audit` fixes run npm, they pass on only the
+  registry, sign-in and resolution settings of the project's `.npmrc`, and
+  none of the pipeline's tokens unless `.npmrc` names one. Before, a setting
+  such as `script-shell` in `.npmrc` could start a program that saw
+  `GITHUB_TOKEN`.
+- On Windows, the version lookup of the `npm-audit` fix quotes the version
+  range, which `cmd.exe` otherwise took for a redirect.
+- Azure DevOps: a personal access token in `SENTINEL_FIX_TOKEN` is sent the
+  way Microsoft documents it (Basic), so it signs in. The pipeline's own
+  token is sent as before.
+- Azure DevOps: auto-complete (`fix.autoMerge`) is only set when the default
+  branch has a required branch policy. Without one, the pull request would
+  complete at once instead of after its checks; the output says so, as on
+  GitHub.
+- Fix pull requests and the dashboard stay within GitHub's limit of 65,536
+  characters. Release notes that would go over it become links, and a text
+  that is still too long is cut at a line and says so. Before, GitHub
+  refused the text and the run failed.
+- The docs and the error message say that a `SENTINEL_FIX_TOKEN` needs
+  "Issues" write access when the dashboard is on, as the dashboard uses the
+  same token.
+- The `npm-audit` fix raises the range in every npm workspace that pins the
+  vulnerable version. When two workspaces pinned the same version, only the
+  first was raised, so npm could not move the package and nothing was fixed.
+- Two scans of one repository, for example of two apps, no longer close or
+  overwrite each other's fix pull requests and GitHub dashboard. Each pull
+  request and dashboard says which folder's scan it belongs to. Give each
+  scan its own `fix.branchPrefix`; until then, the second scan says that the
+  branch is taken.
+- In a repository with many pull requests, stack-sentinel finds its own
+  again. It read only the 100 most recently updated ones, so an older open
+  fix pull request could be missed and the run failed, or a declined one
+  was opened again.
+- A fix pull request that stack-sentinel closed itself, because its findings
+  were gone, no longer counts as declined. If the findings come back, for
+  example when an ignore rule ends, a new pull request opens. Pull requests
+  closed this way before this release still count as declined.
+- With `fix.autoMerge` set to `patch`, a pull request that a later run moves
+  to a bigger update, such as a new UI5 release line, no longer merges by
+  itself. Auto-merge is turned off before the new change is pushed.
+- The `npm-audit` fix no longer moves a pinned package to a release its
+  authors deprecated. It took lodash 4.18.0, marked "Bad release"; now it
+  takes 4.18.1.
+- The `npm-audit` fix moves only the packages its pull request lists, with
+  `npm update <packages>` instead of `npm audit fix`. Before, it also moved
+  vulnerable packages that an ignore rule covers, without saying so. If npm
+  has to move one anyway, because a listed package needs it, the pull
+  request says so.
+- Fix pull requests on GitHub read a `package-lock.json` over 1 MB. GitHub
+  sends such files without content, so the lockfile was left as it was
+  while the raised range in `package.json` went into the pull request, and
+  `npm ci` failed on it. A lockfile that cannot be read now also leaves
+  that range out.
+- A fix pull request on GitHub keeps the commits people add to it. Before,
+  the next run rebuilt the branch and threw them away. Now the pull request
+  is left as it is and says why; it is not closed or its branch deleted
+  either. Merging the default branch into it does not count.
+- Scanning a folder that does not exist, or a file instead of a folder, stops
+  with exit code 2 and says why. Before, a wrong `SENTINEL_PATH` scanned
+  nothing and reported OK.
+- The pipeline examples set up Node.js 26. Node.js 22 reaches end of life in
+  April 2027, so pipelines copied from the examples got a `node-version`
+  warning every week. Change `node-version` (GitHub) or `versionSpec`
+  (Azure DevOps) in your copy too.
 
 ## 0.5.0 - 2026-11-25
 

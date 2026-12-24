@@ -4,9 +4,9 @@ import { parseArgs } from 'node:util';
 import { checks, selectChecks } from './checks/index.js';
 import { updateDashboard } from './dashboard.js';
 import { DAY } from './feed.js';
-import { listFiles } from './files.js';
+import { checkFolder, listFiles } from './files.js';
 import { advisoryFilter, applyIgnores, parseIgnoreRules } from './ignore.js';
-import { applyFixes, detectProvider, openPullRequests } from './fix/index.js';
+import { applyFixes, detectProvider, folderInRepository, openPullRequests } from './fix/index.js';
 import { notify, sendHeartbeat } from './notifiers/webhook.js';
 import { detectPipeline } from './pipeline.js';
 import { describeFiles, groupFindings, recommendations } from './report.js';
@@ -243,6 +243,7 @@ export async function main(argv, env = process.env) {
   }
 
   const root = resolve(positionals[0] ?? '.');
+  await checkFolder(root);
   const { file: configFile, config } = await loadConfig(root, cli.config ?? (env.SENTINEL_CONFIG || undefined));
 
   // Where the shared config is: flag, then environment, then "sharedConfig" in the project's config.
@@ -314,7 +315,7 @@ export async function main(argv, env = process.env) {
   let dashboardError;
   if (settings.dashboard.enabled) {
     try {
-      report.dashboard = await updateDashboard(report, platform(), settings.dashboard);
+      report.dashboard = await updateDashboard(report, platform(), { ...settings.dashboard, folder: folderInRepository(root) });
     } catch (err) {
       dashboardError = err;
       report.dashboardError = err.message;
