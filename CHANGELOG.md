@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- The docs and the error message say that a `SENTINEL_FIX_TOKEN` needs
+  "Issues" write access when the dashboard is on, as the dashboard uses the
+  same token.
 - The `npm-audit` fix raises the range in every npm workspace that pins the
   vulnerable version. When two workspaces pinned the same version, only the
   first was raised, so npm could not move the package and nothing was fixed.

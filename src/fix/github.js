@@ -40,8 +40,8 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
         ? ' Allow it under Settings -> Actions -> General -> "Allow GitHub Actions to create and approve pull requests", or set SENTINEL_FIX_TOKEN.'
         : res.status === 403 || res.status === 404
           ? path.startsWith('/issues') && !/\/comments$/.test(path)
-            ? ' The dashboard needs "issues: write" (the permissions block of the workflow).'
-            : ' The token needs "contents: write" and "pull-requests: write" (the permissions block of the workflow).'
+            ? ' The dashboard needs "issues: write" in the permissions block of the workflow, or, when SENTINEL_FIX_TOKEN is set, "Issues" write access for that token.'
+            : ' The token needs "contents: write" and "pull-requests: write" in the permissions block of the workflow, or, when SENTINEL_FIX_TOKEN is set, "Contents" and "Pull requests" write access for that token.'
           : '';
       throw Object.assign(new Error(`GitHub answered ${method} ${path} with HTTP ${res.status}${detail ? `: ${detail}` : ''}.${hint}`), { status: res.status });
     }

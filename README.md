@@ -433,7 +433,7 @@ Cloud Foundry, which would be a guess.
 | Turn it on | Variable `SENTINEL_FIX_MODE` = `pr` | Pipeline variable `SENTINEL_FIX_MODE` = `pr` |
 | Allow it once | Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests" | Project settings → Repositories → the repository → Security → the project's build service: "Contribute" and "Contribute to pull requests" |
 | Token | The workflow's own `GITHUB_TOKEN`; nothing to set | `$(System.AccessToken)`, mapped in the example |
-| The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access | Run as usual |
+| The pull request's checks | GitHub starts no workflows for pull requests opened with `GITHUB_TOKEN`. To have them run, set the secret `SENTINEL_FIX_TOKEN` to a GitHub App token or a fine-grained personal access token with "Contents" and "Pull requests" write access, and "Issues" write access if the [dashboard](#dashboard) is on, as it uses the same token | Run as usual |
 | An open pull request after the default branch moved | Rebuilt on top of the default branch, unless someone else added commits to it | Gets a commit on top, because pipelines may not force-push |
 
 The examples already carry the permissions and the token mapping, so turning
@@ -468,7 +468,7 @@ links it.
 | --- | --- | --- |
 | What it is | An issue with the label `stack-sentinel` | A work item of type `Task` (`dashboard.workItemType`) with the tag `stack-sentinel`, in the pipeline's project |
 | Allow it once | `issues: write` in the workflow's permissions (the example has it) | The project's build service needs "Edit work items in this node" on the area path (Project settings → Project configuration → Areas) |
-| Token | `GITHUB_TOKEN` or `SENTINEL_FIX_TOKEN` | `$(System.AccessToken)`, mapped in the example |
+| Token | `GITHUB_TOKEN`, or `SENTINEL_FIX_TOKEN` when it is set, which then needs "Issues" write access | `$(System.AccessToken)`, mapped in the example |
 
 <a id="heartbeat"></a>
 
