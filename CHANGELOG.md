@@ -8,8 +8,15 @@ version and the date. The tests fail while the version in `package.json` has
 no entry here, and the Release workflow publishes the entry as the GitHub
 release notes.
 
-## Unreleased
+## 0.6.0 - 2026-12-24
 
+- **Check when you upgrade.** A key in the project's config file that is not
+  a setting now stops the run with exit code `2`; the message names the
+  setting that was probably meant. Copy the new pipeline example to get its
+  changes (Node.js 26, a separate install step, and on GitHub a read-only job
+  unless fixes or the dashboard are on). With the new GitHub example, set the
+  variable `SENTINEL_FIX_MODE` or `SENTINEL_DASHBOARD_ENABLED` even if the
+  config file already turns them on.
 - The GitHub pipeline example has two jobs. `report` can only read, and
   `fix`, which can write, runs instead when the variable `SENTINEL_FIX_MODE`
   is `pr` or `SENTINEL_DASHBOARD_ENABLED` is `true`. A project that only
