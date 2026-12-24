@@ -381,8 +381,10 @@ Cloud Foundry, which would be a guess.
   checks do not start for pull requests opened with `GITHUB_TOKEN`, a
   `SENTINEL_FIX_TOKEN`. On Azure DevOps it sets the pull request to complete
   by itself once its branch policies pass. If it cannot be turned on, the
-  pull request stays open and the output says why. Draft pull requests
-  (`cap`) are never set to merge.
+  pull request stays open and the output says why. When a later run moves
+  the pull request beyond what `fix.autoMerge` allows, for example from a
+  patch to a new release line, auto-merge is turned off before the new
+  change is pushed. Draft pull requests (`cap`) are never set to merge.
 - **Release notes** are part of each pull request: links to the SAPUI5
   change log of the new version, the Node.js change log of the new major and
   the CAP release notes. A UI5 update also links the changes between the old

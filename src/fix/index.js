@@ -72,6 +72,7 @@ const STALE = 'stack-sentinel no longer finds anything to change here, so this p
 const WORKFLOWS = 'GitHub lets only a token with the "Workflows" permission change files in .github/workflows, and GITHUB_TOKEN cannot have it. '
   + 'To have them changed too, set SENTINEL_FIX_TOKEN to a token with "Contents", "Pull requests" and "Workflows" write access.';
 
+const AUTO_MERGE_ON = 'Auto-merge is on: this pull request is merged once its required checks pass (fix.autoMerge).';
 const KEPT_REASON = 'its branch has commits from someone else, so it is left as it is';
 const KEPT = '**stack-sentinel no longer updates this pull request**, because its branch has commits from someone else. '
   + 'Merge or close it as it is. To have stack-sentinel take it over again, remove those commits from the branch.';
@@ -112,6 +113,12 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     if (applied.length) group = { ...group, title: describe(group.id, applied).title };
   }
   if (files.size === 0) return { action: 'skipped', more: { reason: 'none of the changes apply to the default branch' } };
+  const wantsMerge = (list) => autoMerge === 'all' || (autoMerge === 'patch' && onlyPatches(list));
+  // auto-merge turned on for a patch is turned off before the branch moves to anything bigger
+  if (open?.body.includes(AUTO_MERGE_ON) && (group.draft || !wantsMerge(applied))) {
+    await provider.disableAutoMerge(open);
+    log(`auto-merge turned off for "${open.title}": it now changes more than patches (fix.autoMerge is "${autoMerge}")`);
+  }
   try {
     written = await provider.writeBranch(branch, baseBranch, files, group.title, { open: Boolean(open) });
   } catch (err) {
@@ -131,11 +138,10 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     if (!open.body.includes(KEPT)) await provider.updatePullRequest(open, { title: open.title, body: withNote(open.body, KEPT) });
     return { action: 'kept', title: open.title, more: { reason: KEPT_REASON } };
   }
-  const merge = autoMerge === 'all' || (autoMerge === 'patch' && onlyPatches(applied));
+  const merge = wantsMerge(applied);
   // Azure DevOps allows 4000 characters in a description: links only there
   const changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
-  const body = pullRequestBody(group, applied, report,
-    merge ? [...notes, 'Auto-merge is on: this pull request is merged once its required checks pass (fix.autoMerge).'] : notes, changes);
+  const body = pullRequestBody(group, applied, report, merge ? [...notes, AUTO_MERGE_ON] : notes, changes);
   let pr = open;
   let action = 'created';
   if (open) {

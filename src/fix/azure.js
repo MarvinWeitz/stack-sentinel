@@ -121,6 +121,11 @@ export function azureProvider({ collectionUri, project, repositoryId, token, tim
       await call('PATCH', `/pullrequests/${pr.id}`, { autoCompleteSetBy: { id: me }, completionOptions: { mergeStrategy: 'squash', deleteSourceBranch: true } });
     },
 
+    /** Takes the pull request's auto-complete away again. */
+    async disableAutoMerge(pr) {
+      await call('PATCH', `/pullrequests/${pr.id}`, { autoCompleteSetBy: { id: '00000000-0000-0000-0000-000000000000' } });
+    },
+
     async updatePullRequest(pr, { title, body }) {
       await call('PATCH', `/pullrequests/${pr.id}`, { title, description: fit(body) });
     },

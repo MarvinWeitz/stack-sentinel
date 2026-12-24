@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- With `fix.autoMerge` set to `patch`, a pull request that a later run moves
+  to a bigger update, such as a new UI5 release line, no longer merges by
+  itself. Auto-merge is turned off before the new change is pushed.
 - The `npm-audit` fix no longer moves a pinned package to a release its
   authors deprecated. It took lodash 4.18.0, marked "Bad release"; now it
   takes 4.18.1.

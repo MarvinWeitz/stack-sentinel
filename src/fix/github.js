@@ -44,6 +44,18 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
     return res.status === 204 ? null : res.json();
   }
 
+  /** Runs a GraphQL mutation; returns the error it gave, or null. */
+  async function graphql(query, variables) {
+    const res = await fetchImpl(graphqlUrl, {
+      method: 'POST',
+      headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ query, variables }),
+      signal: AbortSignal.timeout(timeoutSeconds * 1000),
+    });
+    const json = await res.json().catch(() => ({}));
+    return json.errors?.[0]?.message ?? (res.ok ? null : `HTTP ${res.status}`);
+  }
+
   let info;
   const repoInfo = async () => (info ??= await call('GET', ''));
   const headOf = async (branch) => (await call('GET', `/git/ref/heads/${refPath(branch)}`, undefined, { allow404: true }))?.object.sha ?? null;
@@ -124,21 +136,18 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       const settings = await repoInfo();
       if (settings.allow_auto_merge === false) throw new Error('auto-merge is turned off for the repository (Settings -> General -> "Allow auto-merge")');
       const method = settings.allow_squash_merge !== false ? 'SQUASH' : settings.allow_merge_commit !== false ? 'MERGE' : 'REBASE';
-      const res = await fetchImpl(graphqlUrl, {
-        method: 'POST',
-        headers: { accept: 'application/json', authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          query: 'mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) { clientMutationId } }',
-          variables: { id: pr.nodeId, method },
-        }),
-        signal: AbortSignal.timeout(timeoutSeconds * 1000),
-      });
-      const json = await res.json().catch(() => ({}));
-      const error = json.errors?.[0]?.message ?? (res.ok ? null : `HTTP ${res.status}`);
+      const error = await graphql('mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) { clientMutationId } }',
+        { id: pr.nodeId, method });
       if (!error || /already/i.test(error)) return;
       throw new Error(/clean status|protected branch/i.test(error)
         ? `${error}: auto-merge needs a branch protection rule with required checks on the default branch`
         : error);
+    },
+
+    /** Turns auto-merge off again; one that is already off is fine. */
+    async disableAutoMerge(pr) {
+      const error = await graphql('mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }', { id: pr.nodeId });
+      if (error && !/not enabled|already|disabled/i.test(error)) throw new Error(`auto-merge could not be turned off: ${error}`);
     },
 
     async updatePullRequest(pr, { title, body }) {

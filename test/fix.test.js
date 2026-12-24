@@ -509,6 +509,42 @@ test('auto-merge: only for newer patches with "patch", and a refusal leaves the 
   assert.doesNotMatch(provider.prs[0].body, /Auto-merge is on/); // the description does not claim it any more
 });
 
+test('auto-merge turned on for a patch is turned off before the pull request moves to a bigger update', async () => {
+  const patchReport = (to) => ({
+    project: 'p', toolVersion: '1', checks: { run: ['ui5-version'] },
+    findings: [{ check: 'ui5-version', severity: 'warn', file: 'ui5.yaml', version: '1.148.12', message: 'm', fix: { kind: 'ui5-framework', to } }],
+  });
+  const root = await mkdtemp(join(tmpdir(), 'sentinel-merge-'));
+  await mkdir(join(root, '.git'));
+  const provider = fakeProvider({ 'ui5.yaml': 'framework:\n  name: SAPUI5\n  version: 1.148.12\n' });
+  const order = [];
+  provider.enableAutoMerge = async () => order.push('on');
+  provider.disableAutoMerge = async () => order.push('off');
+  const write = provider.writeBranch;
+  provider.writeBranch = async (...args) => { order.push('push'); return write(...args); };
+  const run = (to) => openPullRequests(patchReport(to), root, { ...opts(provider), autoMerge: 'patch' });
+  assert.equal((await run('1.148.13'))[0].autoMerge, true);
+  assert.match(provider.prs[0].body, /Auto-merge is on/);
+  // the next run moves the same pull request to a new release line
+  const [moved] = await run('1.150.0');
+  await rm(root, { recursive: true });
+  assert.equal(moved.action, 'updated');
+  assert.equal(moved.autoMerge, undefined);
+  assert.deepEqual(order, ['push', 'on', 'off', 'push']); // off before the bigger change is pushed
+  assert.doesNotMatch(provider.prs[0].body, /Auto-merge is on/);
+});
+
+test('GitHub and Azure DevOps: auto-merge can be turned off again', async () => {
+  const gh = fakeFetch([['POST', /\/graphql$/, (url) => (gh.seen.length === 1 ? { data: {} } : { errors: [{ message: 'Auto merge is not enabled for this pull request' }] })]]);
+  const github = githubProvider({ repository: 'o/r', token: 't', fetchImpl: gh.impl });
+  await github.disableAutoMerge({ nodeId: 'PR_1' });
+  await github.disableAutoMerge({ nodeId: 'PR_1' }); // already off is fine
+  assert.match(gh.seen[0][2].query, /disablePullRequestAutoMerge/);
+  const az = fakeFetch([['PATCH', /\/pullrequests\/7\?/, {}]]);
+  await azureProvider({ collectionUri: 'https://dev.azure.com/org', project: 'P', repositoryId: 'r', token: 't', fetchImpl: az.impl }).disableAutoMerge({ id: 7 });
+  assert.deepEqual(az.seen[0][2], { autoCompleteSetBy: { id: '00000000-0000-0000-0000-000000000000' } });
+});
+
 test('GitHub: auto-merge through GraphQL, with a merge method the repository allows', async () => {
   const { impl, seen } = fakeFetch([
     ['GET', /\/repos\/o\/r$/, { default_branch: 'main', allow_auto_merge: true, allow_squash_merge: false, allow_merge_commit: true }],
