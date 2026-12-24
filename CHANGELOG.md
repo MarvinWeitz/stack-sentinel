@@ -10,6 +10,11 @@ release notes.
 
 ## Unreleased
 
+- Two scans of one repository, for example of two apps, no longer close or
+  overwrite each other's fix pull requests and GitHub dashboard. Each pull
+  request and dashboard says which folder's scan it belongs to. Give each
+  scan its own `fix.branchPrefix`; until then, the second scan says that the
+  branch is taken.
 - In a repository with many pull requests, stack-sentinel finds its own
   again. It read only the 100 most recently updated ones, so an older open
   fix pull request could be missed and the run failed, or a declined one

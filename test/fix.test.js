@@ -213,6 +213,25 @@ test('a pull request the tool closed itself does not count as declined when its 
   assert.deepEqual((await openPullRequests(report, fixture('app'), opts(provider))).map((r) => r.action), ['created']);
 });
 
+test('the scans of two folders of one repository leave each other\'s pull requests alone', async () => {
+  const report = await ui5Report('app');
+  const other = () => ({ id: 9, branch: 'stack-sentinel/ui5', state: 'open', title: 'Update UI5', url: 'https://pr/9',
+    body: '<!-- stack-sentinel-fix: ui5 1.148.11 -->\n<!-- stack-sentinel-folder: apps/b -->' });
+  // the branch is taken by the other scan: said, and not written
+  const provider = fakeProvider(await appFiles(), [other()]);
+  const [skipped] = await openPullRequests(report, fixture('app'), opts(provider));
+  assert.equal(skipped.action, 'skipped');
+  assert.match(skipped.reason, /stack-sentinel\/ui5 has an open pull request from the scan of apps\/b; give each scan its own fix\.branchPrefix/);
+  assert.equal(provider.calls.length, 0);
+  // and its findings being gone here does not close it
+  const clean = { project: 'p', toolVersion: '0', checks: { run: ['ui5-version'], skipped: [] }, findings: [] };
+  assert.deepEqual(await openPullRequests(clean, fixture('app'), opts(fakeProvider({}, [other()]))), []);
+  // a pull request says which folder's scan it belongs to
+  const own = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(own));
+  assert.match(own.prs[0].body, /\n<!-- stack-sentinel-folder: test\/fixtures\/app -->$/);
+});
+
 test('opens no more than fix.maxPullRequests, and skips a group whose changes do not apply', async () => {
   const report = await ui5Report('app');
   const full = fakeProvider(await appFiles(), [{ id: 1, branch: 'stack-sentinel/other', state: 'open', title: 'x', body: '', url: 'https://pr/1' }]);

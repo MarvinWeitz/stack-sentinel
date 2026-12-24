@@ -1,3 +1,5 @@
+import { readFolder } from './plan.js';
+
 /**
  * Pull requests on GitHub, through the REST API alone: commits are made with the Git data
  * API, so no git client and no checkout of the branch is needed.
@@ -167,10 +169,15 @@ export function githubProvider({ apiUrl = 'https://api.github.com', repository, 
       await call('PATCH', `/pulls/${pr.id}`, { title, body });
     },
 
-    /** The open dashboard issue: labelled `label`, with the dashboard's marker in its text. */
-    async findDashboard({ label }) {
+    /**
+     * The open dashboard issue: labelled `label`, with the dashboard's marker in its text, and
+     * of the scan of `folder`; one from before the folder line counts when there is no other.
+     */
+    async findDashboard({ label, folder }) {
       const issues = await call('GET', `/issues?state=open&labels=${encodeURIComponent(label)}&per_page=100`);
-      const found = issues.find((i) => !i.pull_request && (i.body ?? '').includes('<!-- stack-sentinel-dashboard -->'));
+      const dashboards = issues.filter((i) => !i.pull_request && (i.body ?? '').includes('<!-- stack-sentinel-dashboard -->'));
+      const found = folder === undefined ? dashboards[0]
+        : dashboards.find((i) => readFolder(i.body) === (folder || '.')) ?? dashboards.find((i) => readFolder(i.body) === null);
       return found ? { id: found.number, title: found.title, body: found.body, url: found.html_url } : null;
     },
 

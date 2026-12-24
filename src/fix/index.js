@@ -5,7 +5,7 @@ import { azureProvider } from './azure.js';
 import { githubProvider } from './github.js';
 import { releaseNotes } from './notes.js';
 import { refreshLockfiles } from './npm.js';
-import { GROUPS, applyGroup, closedByTool, describe, onlyPatches, planFixes, pullRequestBody, readMarker } from './plan.js';
+import { GROUPS, applyGroup, belongsTo, closedByTool, describe, onlyPatches, planFixes, pullRequestBody, readFolder, readMarker } from './plan.js';
 
 /** Changes the files in the scanned folder itself. Returns [{ group, files, skipped }]. */
 export async function applyFixes(report, root, { fixOn, only, runNpm, before }) {
@@ -35,6 +35,9 @@ function repositoryRoot(root) {
     if (dirname(dir) === dir) return root;
   }
 }
+
+/** The scanned folder as a path in the repository ("" for its top), with "/" separators. */
+export const folderInRepository = (root) => relative(repositoryRoot(root), root).split(sep).filter(Boolean).join('/');
 
 /**
  * The platform to open pull requests on, from the variables the pipeline sets. The token is
@@ -86,7 +89,7 @@ function withNote(body, note) {
 }
 
 /** Commits one group's changes to its branch and opens or updates its pull request. */
-async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, report, log, autoMerge = 'off', runNpm, before, fetchJson, registry }) {
+async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, folder, report, log, autoMerge = 'off', runNpm, before, fetchJson, registry }) {
   // the edits are made to the default branch as it is now, not to the files the scan saw
   const read = (file) => provider.readFile(baseBranch, file);
   let { files, applied, skipped } = await applyGroup({ ...group, changes: group.changes.map((c) => ({ ...c, file: inRepo(c.file) })) }, read);
@@ -141,7 +144,7 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
   const merge = wantsMerge(applied);
   // Azure DevOps allows 4000 characters in a description: links only there
   const changes = await releaseNotes(group, applied, { fetchJson, registry, withBodies: provider.platform !== 'azure-devops' });
-  const body = pullRequestBody(group, applied, report, merge ? [...notes, AUTO_MERGE_ON] : notes, changes);
+  const body = pullRequestBody(group, applied, report, merge ? [...notes, AUTO_MERGE_ON] : notes, changes, { folder });
   let pr = open;
   let action = 'created';
   if (open) {
@@ -159,7 +162,7 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
     } catch (err) {
       more.autoMerge = false;
       log(`auto-merge not turned on for "${group.title}": ${err.message}`);
-      await provider.updatePullRequest(pr, { title: group.title, body: pullRequestBody(group, applied, report, notes, changes) });
+      await provider.updatePullRequest(pr, { title: group.title, body: pullRequestBody(group, applied, report, notes, changes, { folder }) });
     }
   }
   return { action, created: !open, title: group.title, more };
@@ -175,11 +178,14 @@ async function writeGroup(group, { provider, branch, baseBranch, open, inRepo, r
 export async function openPullRequests(report, root, {
   provider, fixOn, only, branchPrefix, maxPullRequests, autoMerge = 'off', log = () => {}, runNpm, before, fetchJson, registry,
 }) {
-  const prefix = relative(repositoryRoot(root), root).split(sep).filter(Boolean).join('/');
+  const prefix = folderInRepository(root);
   const inRepo = (file) => (prefix ? `${prefix}/${file}` : file);
   const groups = planFixes(report.findings, { fixOn, only });
   const baseBranch = await provider.defaultBranch();
-  const existing = await provider.findPullRequests(branchPrefix, groups.map((g) => `${branchPrefix}${g.id}`));
+  const found = await provider.findPullRequests(branchPrefix, groups.map((g) => `${branchPrefix}${g.id}`));
+  // another scan of the same repository, of another folder, opened these: they are left to it
+  const existing = found.filter((p) => belongsTo(p.body, prefix));
+  const others = found.filter((p) => !belongsTo(p.body, prefix));
   const results = [];
 
   // A pull request whose findings are gone is closed, but only when its check ran cleanly:
@@ -196,12 +202,17 @@ export async function openPullRequests(report, root, {
     results.push({ group: id, title: pr.title, action: 'closed', url: pr.url });
   }
 
-  let openCount = existing.filter((p) => p.state === 'open' && !results.some((r) => r.url === p.url)).length;
+  let openCount = found.filter((p) => p.state === 'open' && !results.some((r) => r.url === p.url)).length;
   for (const group of groups) {
     const branch = `${branchPrefix}${group.id}`;
     const prs = existing.filter((p) => p.branch === branch);
     const open = prs.find((p) => p.state === 'open');
     const result = (action, more) => results.push({ group: group.id, title: group.title, action, ...(open ? { url: open.url } : {}), ...more });
+    const taken = others.find((p) => p.branch === branch && p.state === 'open');
+    if (taken) {
+      result('skipped', { reason: `${branch} has an open pull request from the scan of ${readFolder(taken.body)}; give each scan its own fix.branchPrefix` });
+      continue;
+    }
     if (!open && prs.some((p) => p.state === 'closed' && readMarker(p.body) === group.signature)) {
       result('skipped', { reason: 'a pull request for these versions was closed without merging' });
       continue;
@@ -212,7 +223,7 @@ export async function openPullRequests(report, root, {
     }
     // one group that fails does not stop the others; the run still ends as a tool failure
     try {
-      const done = await writeGroup(group, { provider, branch, baseBranch, open, inRepo, report, log, autoMerge, runNpm, before, fetchJson, registry });
+      const done = await writeGroup(group, { provider, branch, baseBranch, open, inRepo, folder: prefix, report, log, autoMerge, runNpm, before, fetchJson, registry });
       if (done.created) openCount++;
       result(done.action, { title: done.title ?? group.title, ...done.more });
     } catch (err) {

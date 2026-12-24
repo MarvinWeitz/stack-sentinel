@@ -1,3 +1,4 @@
+import { folderMarker } from './fix/plan.js';
 import { describeFiles, groupFindings } from './report.js';
 
 /**
@@ -63,7 +64,8 @@ export function dashboardBlocks(report) {
 
 const mdCell = (text) => String(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 
-export function toMarkdown(blocks) {
+/** `folder`, when given, is the scanned folder: the hidden line that tells two scans' dashboards apart. */
+export function toMarkdown(blocks, { folder } = {}) {
   const out = [];
   for (const b of blocks) {
     if (b.type === 'p') out.push(b.text, '');
@@ -73,7 +75,7 @@ export function toMarkdown(blocks) {
       out.push(`| ${b.head.join(' | ')} |`, `| ${b.head.map(() => '---').join(' | ')} |`, ...b.rows.map((r) => `| ${r.map(mdCell).join(' | ')} |`), '');
     }
   }
-  return [...out, DASHBOARD_MARKER].join('\n');
+  return [...out, DASHBOARD_MARKER, ...(folder === undefined ? [] : [folderMarker(folder)])].join('\n');
 }
 
 const escape = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -97,13 +99,14 @@ export const dashboardTitle = (report, title) => title.replace('{project}', repo
 
 /**
  * Creates the dashboard, or updates the one an earlier run made. `provider` is the platform's
- * (src/fix/github.js or azure.js). Returns { action: 'created' | 'updated' | 'unchanged', url }.
+ * (src/fix/github.js or azure.js); `folder` is the scanned folder in the repository, so the
+ * scans of two folders keep a dashboard each on GitHub. Returns { action: 'created' | 'updated' | 'unchanged', url }.
  */
-export async function updateDashboard(report, provider, { title, label }) {
+export async function updateDashboard(report, provider, { title, label, folder }) {
   const blocks = dashboardBlocks(report);
   const name = dashboardTitle(report, title);
-  const body = provider.platform === 'azure-devops' ? toHtml(blocks) : toMarkdown(blocks);
-  const existing = await provider.findDashboard({ title: name, label });
+  const body = provider.platform === 'azure-devops' ? toHtml(blocks) : toMarkdown(blocks, { folder });
+  const existing = await provider.findDashboard({ title: name, label, folder });
   if (!existing) return { action: 'created', url: (await provider.createDashboard({ title: name, body, label })).url };
   if (existing.title === name && existing.body === body) return { action: 'unchanged', url: existing.url };
   await provider.updateDashboard(existing, { title: name, body });

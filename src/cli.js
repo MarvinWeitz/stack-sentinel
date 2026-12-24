@@ -6,7 +6,7 @@ import { updateDashboard } from './dashboard.js';
 import { DAY } from './feed.js';
 import { checkFolder, listFiles } from './files.js';
 import { advisoryFilter, applyIgnores, parseIgnoreRules } from './ignore.js';
-import { applyFixes, detectProvider, openPullRequests } from './fix/index.js';
+import { applyFixes, detectProvider, folderInRepository, openPullRequests } from './fix/index.js';
 import { notify, sendHeartbeat } from './notifiers/webhook.js';
 import { detectPipeline } from './pipeline.js';
 import { describeFiles, groupFindings, recommendations } from './report.js';
@@ -258,7 +258,7 @@ export async function main(argv, env = process.env) {
   let dashboardError;
   if (settings.dashboard.enabled) {
     try {
-      report.dashboard = await updateDashboard(report, platform(), settings.dashboard);
+      report.dashboard = await updateDashboard(report, platform(), { ...settings.dashboard, folder: folderInRepository(root) });
     } catch (err) {
       dashboardError = err;
       report.dashboardError = err.message;

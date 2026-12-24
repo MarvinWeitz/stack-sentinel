@@ -412,7 +412,14 @@ Cloud Foundry, which would be a guess.
   vulnerability whose only fix is newer stays open, and the pull request
   says so. Node.js fixes name a major version, not a release, and are not
   held back. It is off (`0`) by default, and applies to security fixes too.
-- **At most `fix.maxPullRequests`** (default 5) are open at a time.
+- **Two scans in one repository**, such as two apps with a pipeline and a
+  `SENTINEL_PATH` each, need a `fix.branchPrefix` each
+  (`SENTINEL_FIX_BRANCH_PREFIX=stack-sentinel/orders/`), as the branch names
+  are otherwise the same. Each pull request says which folder's scan opened
+  it: another scan never updates or closes it, and says when a branch it
+  would use is taken.
+- **At most `fix.maxPullRequests`** (default 5) are open at a time, counted
+  over every scan of the repository.
 - **Moving to a new release line** (UI5 1.120 to 1.148, Node.js 20 to 24) is a normal pull
   request too. The project's own checks on the pull request are what show
   whether the app still works.
@@ -448,6 +455,10 @@ links it.
   text, so edits to it are lost; change the project instead.
 - **Closing it does not stop it**: the next run opens a new one. Turn
   `dashboard.enabled` off to stop.
+- **Two scans in one repository** keep one each. On GitHub each issue says
+  which folder's scan it belongs to. On Azure DevOps the work item is found
+  by its title, so give each scan its own `SENTINEL_PROJECT` or
+  `dashboard.title`.
 - It is written after the fix pull requests, so it links the ones this run
   opened. It does not depend on `fix.mode`.
 - If it cannot be written, the report is still sent, and the run then exits

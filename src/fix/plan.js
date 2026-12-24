@@ -133,8 +133,20 @@ export const readMarker = (body) => new RegExp(`<!-- ${MARKER}: (.*?) -->`).exec
  */
 export const closedByTool = (body) => (body ?? '').replace(`<!-- ${MARKER}: `, `<!-- ${MARKER}-closed: `);
 
-/** Pull request description: what changes where, and why; `releaseNotes` are lines from notes.js. */
-export function pullRequestBody(group, applied, report, notes = [], releaseNotes = []) {
+/**
+ * The hidden line that says which folder's scan a pull request or dashboard belongs to ("." for
+ * the repository's top), so two scans of one repository leave each other's alone.
+ */
+export const folderMarker = (folder) => `<!-- stack-sentinel-folder: ${folder || '.'} -->`;
+export const readFolder = (body) => /<!-- stack-sentinel-folder: (.*?) -->/.exec(body ?? '')?.[1] ?? null;
+/** Is a pull request or dashboard with `body` this scan's? One from before the folder line counts as anyone's. */
+export const belongsTo = (body, folder) => [null, folder || '.'].includes(readFolder(body));
+
+/**
+ * Pull request description: what changes where, and why; `releaseNotes` are lines from notes.js.
+ * `folder` is the scanned folder in the repository.
+ */
+export function pullRequestBody(group, applied, report, notes = [], releaseNotes = [], { folder } = {}) {
   const rows = applied.map(({ file, finding }) => {
     const version = finding.fix.from ?? finding.version;
     const from = version ? `\`${version}\`` : 'not set';
@@ -165,6 +177,7 @@ export function pullRequestBody(group, applied, report, notes = [], releaseNotes
       + 'Each run updates this pull request while the findings remain, and closes it when they are gone. '
       + 'Close it without merging to skip these versions; a newer version opens a new one.',
     marker(group),
+    ...(folder === undefined ? [] : [folderMarker(folder)]),
   ].join('\n');
 }
 
