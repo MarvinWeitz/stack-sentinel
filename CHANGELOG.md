@@ -10,6 +10,9 @@ release notes.
 
 ## Unreleased
 
+- The `npm-audit` fix raises the range in every npm workspace that pins the
+  vulnerable version. When two workspaces pinned the same version, only the
+  first was raised, so npm could not move the package and nothing was fixed.
 - Two scans of one repository, for example of two apps, no longer close or
   overwrite each other's fix pull requests and GitHub dashboard. Each pull
   request and dashboard says which folder's scan it belongs to. Give each
