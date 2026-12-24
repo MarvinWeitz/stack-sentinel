@@ -356,7 +356,9 @@ Cloud Foundry, which would be a guess.
   while the findings remain, for example to a newer patch, and closes it when
   they are gone.
 - **Closing a pull request without merging** skips those versions: the next
-  run opens a new one only when there is a newer version to move to.
+  run opens a new one only when there is a newer version to move to. A pull
+  request that stack-sentinel closed itself, because its findings were gone,
+  does not count: if they come back, a new one opens.
 - **Commits you add are kept.** Once a fix branch has a commit from someone
   else, for example code changes for a new CAP major, stack-sentinel stops
   updating that pull request and says so in it. Merge or close it as it is,

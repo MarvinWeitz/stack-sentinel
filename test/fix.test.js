@@ -202,6 +202,17 @@ test('closes a pull request whose findings are gone, unless its check did not ru
   }
 });
 
+test('a pull request the tool closed itself does not count as declined when its findings return', async () => {
+  const report = await ui5Report('app');
+  const provider = fakeProvider(await appFiles());
+  await openPullRequests(report, fixture('app'), opts(provider));
+  const gone = { ...report, findings: [], checks: { run: ['ui5-version'], skipped: [] } };
+  assert.deepEqual((await openPullRequests(gone, fixture('app'), opts(provider))).map((r) => r.action), ['closed']);
+  assert.equal(readMarker(provider.prs[0].body), null);
+  // the finding is back, for example because an ignore rule ended
+  assert.deepEqual((await openPullRequests(report, fixture('app'), opts(provider))).map((r) => r.action), ['created']);
+});
+
 test('opens no more than fix.maxPullRequests, and skips a group whose changes do not apply', async () => {
   const report = await ui5Report('app');
   const full = fakeProvider(await appFiles(), [{ id: 1, branch: 'stack-sentinel/other', state: 'open', title: 'x', body: '', url: 'https://pr/1' }]);

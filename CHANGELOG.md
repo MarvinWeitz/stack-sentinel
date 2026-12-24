@@ -10,6 +10,10 @@ release notes.
 
 ## Unreleased
 
+- A fix pull request that stack-sentinel closed itself, because its findings
+  were gone, no longer counts as declined. If the findings come back, for
+  example when an ignore rule ends, a new pull request opens. Pull requests
+  closed this way before this release still count as declined.
 - With `fix.autoMerge` set to `patch`, a pull request that a later run moves
   to a bigger update, such as a new UI5 release line, no longer merges by
   itself. Auto-merge is turned off before the new change is pushed.

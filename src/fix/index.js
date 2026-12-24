@@ -5,7 +5,7 @@ import { azureProvider } from './azure.js';
 import { githubProvider } from './github.js';
 import { releaseNotes } from './notes.js';
 import { refreshLockfiles } from './npm.js';
-import { GROUPS, applyGroup, describe, onlyPatches, planFixes, pullRequestBody, readMarker } from './plan.js';
+import { GROUPS, applyGroup, closedByTool, describe, onlyPatches, planFixes, pullRequestBody, readMarker } from './plan.js';
 
 /** Changes the files in the scanned folder itself. Returns [{ group, files, skipped }]. */
 export async function applyFixes(report, root, { fixOn, only, runNpm, before }) {
@@ -191,6 +191,7 @@ export async function openPullRequests(report, root, {
   for (const pr of existing.filter((p) => p.state === 'open')) {
     const id = pr.branch.slice(branchPrefix.length);
     if (groups.some((g) => g.id === id) || (only && !only.includes(id)) || !checksOf(id) || !ranCleanly(id)) continue;
+    if (readMarker(pr.body)) await provider.updatePullRequest(pr, { title: pr.title, body: closedByTool(pr.body) });
     await provider.closePullRequest(pr, STALE);
     results.push({ group: id, title: pr.title, action: 'closed', url: pr.url });
   }

@@ -127,6 +127,11 @@ const MARKER = 'stack-sentinel-fix';
 /** The hidden line in a pull request description that says what it moves to. */
 export const marker = (group) => `<!-- ${MARKER}: ${group.signature} -->`;
 export const readMarker = (body) => new RegExp(`<!-- ${MARKER}: (.*?) -->`).exec(body ?? '')?.[1] ?? null;
+/**
+ * The description of a pull request the tool closes itself, because its findings are gone:
+ * the marker is renamed, so the closed pull request does not count as declined if they return.
+ */
+export const closedByTool = (body) => (body ?? '').replace(`<!-- ${MARKER}: `, `<!-- ${MARKER}-closed: `);
 
 /** Pull request description: what changes where, and why; `releaseNotes` are lines from notes.js. */
 export function pullRequestBody(group, applied, report, notes = [], releaseNotes = []) {
