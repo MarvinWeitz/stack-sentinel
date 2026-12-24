@@ -304,6 +304,17 @@ allow main only, so an edited copy of the workflow on a branch cannot get
 around that. Its actions are pinned by commit SHA, as in the marketplace
 repository, and npm itself by exact version.
 
+**2026-12-24: The GitHub example writes only when it has to.** It used to
+grant write access on every run, so one bad release would have run with write
+access in every project on `@latest`, even those that only want reports.
+Permissions cannot depend on a variable, but a job can, so the example has a
+read-only `report` job and a `fix` job with write access that runs instead
+when `SENTINEL_FIX_MODE` is `pr` or `SENTINEL_DASHBOARD_ENABLED` is `true`.
+They share their steps through YAML anchors, so the file still needs no
+editing. The cost: fix mode or the dashboard set only in a config file needs
+the variable as well. `@latest` stays, because every release needs a
+person's approval on npm.
+
 **Minimum Node.js 22.** Node.js 20 reached end of life in April 2026. The
 tool's own `node-version` check flagged this repository.
 

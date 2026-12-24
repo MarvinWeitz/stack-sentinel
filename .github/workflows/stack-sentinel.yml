@@ -17,24 +17,24 @@ on:
   schedule:
     - cron: "17 6 * * 1" # Mondays 06:17 UTC
   workflow_dispatch:
+# Two jobs with the same steps: "report" can only read, "fix" can also write. The variables
+# SENTINEL_FIX_MODE = pr and SENTINEL_DASHBOARD_ENABLED = true choose "fix", so a project
+# that only wants reports never gives the tool write access. If fix mode or the dashboard is
+# turned on in a config file instead, set the variable as well.
 jobs:
-  scan:
+  report:
+    if: ${{ !(vars.SENTINEL_FIX_MODE == 'pr' || contains(fromJSON('["true", "1", "yes", "on"]'), vars.SENTINEL_DASHBOARD_ENABLED)) }}
     runs-on: ubuntu-latest
-    # Write access is used only with SENTINEL_FIX_MODE = pr, to open fix pull requests, and
-    # "issues: write" only with SENTINEL_DASHBOARD_ENABLED = true, for the dashboard issue.
-    # Without those settings, "contents: read" is enough.
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
-    env:
+      contents: read
+    env: &env
       # The npm package to run. "@latest" follows the latest release, so the tool stays
       # current without anyone editing this file. To stay on one release instead, set the
       # variable SENTINEL_SOURCE to e.g. @cbs-consulting/stack-sentinel@0.3.0
       SENTINEL_SOURCE: ${{ vars.SENTINEL_SOURCE || '@cbs-consulting/stack-sentinel@latest' }}
       SENTINEL_PATH: ${{ vars.SENTINEL_PATH || '.' }} # folder to scan
       SENTINEL_PROJECT: ${{ vars.SENTINEL_PROJECT || github.repository }}
-    steps:
+    steps: &steps
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
@@ -65,3 +65,13 @@ jobs:
           SENTINEL_HEARTBEAT_URL: ${{ secrets.SENTINEL_HEARTBEAT_URL }}
           SENTINEL_FIX_TOKEN: ${{ secrets.SENTINEL_FIX_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
+  fix:
+    if: ${{ vars.SENTINEL_FIX_MODE == 'pr' || contains(fromJSON('["true", "1", "yes", "on"]'), vars.SENTINEL_DASHBOARD_ENABLED) }}
+    runs-on: ubuntu-latest
+    # Fix pull requests need contents and pull-requests; the dashboard issue needs issues.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env: *env
+    steps: *steps

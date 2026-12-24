@@ -95,7 +95,7 @@ export function proxyHint(env = process.env) {
 }
 
 function makeFetch(timeoutSeconds, accept, read) {
-  return async (url) => read(await fetchWithRetry(url, { headers: { accept } }, { timeoutSeconds }));
+  return async (url, options = {}) => read(await fetchWithRetry(url, { headers: { accept: options.accept ?? accept } }, { timeoutSeconds }));
 }
 export const makeFetchJson = (timeoutSeconds) => makeFetch(timeoutSeconds, 'application/json', (res) => res.json());
 export const makeFetchText = (timeoutSeconds) => makeFetch(timeoutSeconds, 'text/plain, */*', (res) => res.text());

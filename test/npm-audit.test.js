@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { bulkRequest, dependencyGraph, evaluate, firstFixedVersion, installedPackages, overrideEntries, trace, unneededOverrides } from '../src/checks/npm-audit.js';
+import { bulkRequest, dependencyGraph, evaluate, firstFixedVersion, installedPackages, overrideEntries, publishedFrom, trace, unneededOverrides } from '../src/checks/npm-audit.js';
 import { scan } from '../src/cli.js';
 
 const fixture = (p) => fileURLToPath(new URL(`./fixtures/${p}`, import.meta.url));
@@ -294,5 +294,50 @@ test('a pnpm or Yarn project is named as not checked instead of looking clean', 
     assert.equal(report.findings[0].action, 'Check them with "pnpm audit", or skip the npm-audit check for this project');
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the fixed version named is one the registry has published and not deprecated', async () => {
+  // lodash: the advisory says "<=4.17.23", 4.17.24 was never published, and 4.18.0 is deprecated
+  const published = ['4.17.21', '4.17.23', '4.18.1', '5.0.0-beta.1'];
+  assert.equal(publishedFrom('4.17.24', published), '4.18.1');
+  assert.equal(publishedFrom('4.17.23', published), '4.17.23');
+  assert.equal(publishedFrom('5.0.0-alpha.1', published), '5.0.0-beta.1'); // a pre-release only for a pre-release
+  assert.equal(publishedFrom('6.0.0', published), '6.0.0'); // nothing high enough yet: the advisory's own answer
+  assert.equal(publishedFrom('4.17.24', undefined), '4.17.24');
+  assert.equal(publishedFrom(null, published), null);
+
+  const advisories = { lodash: [{ id: 1, title: 'Prototype Pollution', severity: 'high', vulnerable_versions: '>=4.0.0 <=4.17.23', url: 'https://x' }] };
+  const cfg = { reportFrom: 'moderate', warnAt: 'high', errorAt: 'critical' };
+  const packages = [{ name: 'lodash', version: '4.17.21', dev: false }];
+  const [plain] = evaluate('package-lock.json', packages, advisories, cfg);
+  assert.match(plain.action, /4\.17\.24 or later/);
+  const [checked] = evaluate('package-lock.json', packages, advisories, { ...cfg, published: new Map([['lodash', published]]) });
+  assert.match(checked.action, /Update lodash to 4\.18\.1 or later/);
+});
+
+test('the check asks the registry for published versions, and does without when it cannot', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sentinel-'));
+  try {
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ name: 'x', dependencies: { lodash: '^4.17.21' } }));
+    await writeFile(join(dir, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { dependencies: { lodash: '^4.17.21' } }, 'node_modules/lodash': { version: '4.17.21' } } }));
+    const advisories = { lodash: [{ id: 1, title: 'Prototype Pollution', severity: 'high', vulnerable_versions: '>=4.0.0 <=4.17.23', url: 'https://x' }] };
+    const asked = [];
+    const run = (versions) => scan({
+      root: dir, config: { checks: ['npm-audit'] },
+      postJsonImpl: async () => advisories,
+      fetchJsonImpl: async (url, options) => {
+        asked.push({ url, accept: options?.accept });
+        if (!versions) throw new Error('HTTP 503');
+        return { versions };
+      },
+    });
+    const found = await run({ '4.17.21': {}, '4.18.0': { deprecated: 'Bad release' }, '4.18.1': {} });
+    assert.deepEqual(asked, [{ url: 'https://registry.npmjs.org/lodash', accept: 'application/vnd.npm.install-v1+json' }]);
+    assert.match(found.findings[0].action, /4\.18\.1/);
+    const down = await run(undefined);
+    assert.match(down.findings[0].action, /4\.17\.24/);
+  } finally {
+    await rm(dir, { recursive: true });
   }
 });
